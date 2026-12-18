@@ -25,7 +25,7 @@ between its own two marker comments; the rest of `autostart.lua` is never touche
 
 | Command | What it does |
 |---|---|
-| `capture [--stdout] [--output F] [--skip-class RX]` | Save the current layout as a config. The previous file is kept as `.bak-DATE`. |
+| `capture [--stdout] [--output F] [--skip-class RX]` | Save the current layout as a config. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
 | `apply [--dry-run] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing. |
 | `add [--delay N] [--previous]` | Add the focused window (or the previous one) to the config. |
 | `remove NAME` / `list` | Remove an entry / list entries. |
@@ -64,7 +64,10 @@ Per entry keys: `command`, `class`, `title` (regex, to tell windows of one app a
 ## Design decisions
 
 - **Monitors by description, not port.** `DP-1` changes when you move a cable;
-  "Dell Inc. DELL S3425DW 5L0QR44" does not. If a monitor is missing, the app goes to the
+  "Dell Inc. DELL S3425DW 5L0QR44" does not. Part of the description is enough, in any
+  case (`monitor = DELL S3425DW`); an exact description always wins. If a name matches
+  several monitors (two identical Dells), `snapboot check` and the log say so and the
+  first one is used: write more of the description. If a monitor is missing, the app goes to the
   `fallback` monitor (or the first known one), keeps its desktop number, and the log says so.
 - **Desktop N + monitor, not workspace id.** Omarchy gives each monitor a block of ten
   workspaces (`id = block * 10 + slot`) and keeps the block per monitor description in
@@ -94,6 +97,23 @@ Per entry keys: `command`, `class`, `title` (regex, to tell windows of one app a
   terminal with no setup.
 - **Texts:** on-screen messages come in English and Spanish (`SNAPBOOT_LANG=es|en`, else
   the locale). Logs are English, in `~/.local/state/snapboot/snapboot.log`.
+
+## Security note
+
+When `capture` cannot find a `.desktop` file for an app, it copies the command line of the
+running process (`/proc/PID/cmdline`). That line can contain **tokens, API keys or
+passwords** passed as arguments. Such entries carry a `# WARNING` comment: read the file
+before sharing it (or committing it to a dotfiles repo) and remove any secret.
+
+## Hyprland dispatchers used
+
+All are Lua dispatchers from the official Hyprland 0.57 docs and are sent with
+`hyprctl dispatch "hl.dsp...."`; windows are selected with `window = "address:0x..."`:
+`window.move({workspace, follow=false})`, `window.move({x, y, relative=false})`,
+`window.resize({x, y, relative=false})`, `window.float({action="on"|"off"})`,
+`window.fullscreen({mode, action})`, `focus({window})`. `relative = false` is written out
+so the values are absolute whatever the default is. Their effect on a live session is
+still to be confirmed in the live test.
 
 ## Example: Razer with two screens
 

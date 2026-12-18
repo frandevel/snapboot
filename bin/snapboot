@@ -135,6 +135,17 @@ app_problems() {
     ( if (.geometry // "") != "" and $m != "float" then "geometry only applies to mode = float" else empty end)' <<<"$1"
 }
 
+# With Hyprland running: monitor settings that match more than one connected monitor.
+check_monitors() {
+  hypr_env_soft || return 0
+  local mons m a; mons=$(monitors_json); [[ $(jq 'length' <<<"$mons" 2>/dev/null) -gt 0 ]] || return 0
+  while IFS= read -r m; do
+    [[ -z $m ]] && continue
+    a=$(mon_ambiguity "$mons" "$m"); [[ -n $a ]] && printf '\n%s' "$a"
+  done < <(jq -r '[.apps[].monitor // empty] + [.settings.fallback // empty] | unique[]' <<<"$CJ")
+  return 0
+}
+
 validate_conf() {
   local n=0 app name pr
   while IFS= read -r app; do
@@ -148,7 +159,33 @@ validate_conf() {
 
 # ------------------------------------------------------ monitors & places ---
 mon_by_id()  { jq -c --argjson i "$2" 'map(select(.id==$i))|first // empty' <<<"$1"; }
-mon_by_desc() { jq -c --arg d "$2" 'map(select(.description==$d or .name==$d))|first // empty' <<<"$1"; }
+# A monitor is named by its description. An exact description (or port name) wins;
+# otherwise part of the description matches, ignoring case ("DELL S3425DW"). Several
+# monitors can match a partial name: the first is used and mon_candidates lists them all.
+mon_candidates() {  # monitors_json want → one name per line (the matches)
+  jq -r --arg d "$2" 'if $d == "" then empty else
+    ( map(select(.description==$d or .name==$d)) ) as $e |
+    ( if ($e|length) > 0 then $e
+      else map(select((.description|ascii_downcase)|contains($d|ascii_downcase))) end ) | .[] | .name end' <<<"$1"
+}
+mon_by_desc() {
+  local first; first=$(mon_candidates "$1" "$2" | head -1); [[ -z $first ]] && return 0
+  jq -c --arg n "$first" 'map(select(.name==$n))|first // empty' <<<"$1"
+}
+# One line per monitor setting that matches more than one monitor ("" = none).
+mon_ambiguity() {  # monitors_json want
+  local c n; c=$(mon_candidates "$1" "$2"); n=$(grep -c . <<<"$c" || true)
+  [[ $n -gt 1 ]] && printf 'monitor "%s" matches %d monitors (%s); the first one is used. Use more of the description.' "$2" "$n" "$(paste -sd, <<<"$c" | sed 's/,/, /g')"
+  return 0
+}
+
+# Keep the last 5 backups of a file in the state directory (not next to the config).
+backup_file() {
+  local f=$1 d=$STATE_DIR/backups b; [[ -s $f ]] || return 0
+  b=$(basename "$f"); mkdir -p "$d"
+  cp -f "$f" "$d/$b.bak-$(date +%Y%m%d-%H%M%S-%N)"
+  ls -1t "$d/$b".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
+}
 
 # Omarchy gives every monitor a block of ten workspaces (block*10+1 … block*10+10),
 # kept by the monitor's description in $WS_STATE. Slot 3 on the monitor of block 1 is
@@ -273,6 +310,7 @@ app_block() {
     [[ $note == TODO* ]] && printf '# %s\n' "$note"
     printf 'command = %s\n' "$cmd"
     [[ $note != TODO* ]] && printf '# (command: %s; edit it by hand if it is not right)\n' "$note"
+    [[ $note == *"running process"* ]] && printf '# WARNING: copied from the running process arguments. Remove any token, key or password before you share this file.\n'
   else
     printf '# opened by an earlier entry (same process); this one only places its window\n'
   fi
@@ -321,6 +359,8 @@ launcher = uwsm-app --
 #              (browser windows, charts) are told apart by the order they are opened in,
 #              or by their title when the app sets it itself.
 #   monitor  = monitor description as in "hyprctl monitors" (survives changing the port).
+#              Part of it is enough, any case: "DELL S3425DW". If it matches more than one
+#              monitor, "snapboot check" and the log say so and the first one is used.
 #   desktop  = Omarchy desktop 1-10 on that monitor (Super + number).
 #   mode     = tile (default), float or fullscreen.
 #   geometry = only for float: "x y width height" in percent of the monitor's usable area.
@@ -388,7 +428,7 @@ cmd_capture() {
         "$(date '+%F %T')" "$settings" "$body")
   if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
   mkdir -p "$(dirname "$out")"
-  if [[ -s $out ]]; then cp -f "$out" "$out.bak-$(date +%Y%m%d-%H%M%S)"; t "Previous configuration kept in %s\n" "$out.bak-*"; fi
+  if [[ -s $out ]]; then backup_file "$out"; t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"; fi
   printf '%s\n' "$text" >"$out"; t "Saved %d app(s) to %s\n" "$n" "$out"
   grep -q TODO "$out" && { t "Edit the file to fix the commands marked TODO."; echo; }
 }
@@ -414,7 +454,7 @@ cmd_add() {
   c=$(jq -r '.class' <<<"$cl"); pid=$(jq -r '.pid' <<<"$cl"); name=$(slug "$c")
   while jq -e --arg n "$name" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null 2>&1; do i=$((i+1)); name="$(slug "$c")-$i"; done
   [[ $c =~ $BROWSER_RX ]] || { jq -e --arg c "^$(rx_escape "$c")\$" '.apps[]|select(.class==$c and ((.command // "") != ""))' <<<"$CJ" >/dev/null 2>&1 && how=adopt; }
-  cp -f "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+  backup_file "$CONF"
   app_block "$cl" "$(monitors_json)" "$name" "$how" >>"$CONF"
   t "Added %s to %s\n" "$name" "$CONF"
 }
@@ -423,7 +463,7 @@ cmd_remove() {
   [[ $# -eq 1 ]] || die "Unknown command: %s" "remove"
   load_conf
   jq -e --arg n "$1" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null || die "No such entry: %s" "$1"
-  cp -f "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+  backup_file "$CONF"
   awk -v n="$1" '
     /^[ \t]*\[/ { h=$0; sub(/^[ \t]*\[[ \t]*/,"",h); sub(/[ \t]*\].*$/,"",h); skip = (h == "app " n) }
     !skip { print }' "$CONF" >"$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
@@ -464,7 +504,7 @@ cmd_import() {
     text+="single = no"$'\n'; n=$((n+1))
   done <"$src"
   if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
-  mkdir -p "$(dirname "$out")"; [[ -s $out ]] && cp -f "$out" "$out.bak-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$(dirname "$out")"; backup_file "$out"
   printf '%s\n' "$text" >"$out"; t "Imported %d app(s) into %s\n" "$n" "$out"
 }
 
@@ -490,8 +530,8 @@ place_window() {  # addr monitor_json slot mode geometry
       [[ $fl == true ]] || d "hl.dsp.window.float({ action = \"on\", $w })"
       if [[ -n $geom ]]; then
         px=$(geom_px "$mon" "$geom"); local X Y W H; read -r X Y W H <<<"$px"
-        d "hl.dsp.window.resize({ $w, x = $W, y = $H })"
-        d "hl.dsp.window.move({ $w, x = $X, y = $Y })"
+        d "hl.dsp.window.resize({ $w, x = $W, y = $H, relative = false })"
+        d "hl.dsp.window.move({ $w, x = $X, y = $Y, relative = false })"
       fi ;;
     fullscreen)
       [[ $fl == true ]] && d "hl.dsp.window.float({ action = \"off\", $w })"
@@ -530,13 +570,14 @@ apply_app() {
   if [[ $place == no ]]; then [[ ${DRY:-0} == 1 ]] && echo "    (place = no: its own rules place the window)"; return; fi
   [[ -z $cls ]] && return
 
-  local mons mon fb="" t0 i
+  local mons mon fb="" t0 i amb
   mons=$(monitors_json); mon=$(mon_by_desc "$mons" "$monitor")
   if [[ -z $mon ]]; then
     mon=$(fallback_monitor "$mons"); fb=$(jq -r '.description' <<<"$mon")
     say "[$name] monitor \"$monitor\" is not connected; using \"$fb\""
   fi
   [[ -z $mon ]] && { say "[$name] no monitor available, window not placed"; return; }
+  [[ -z $fb ]] && { amb=$(mon_ambiguity "$mons" "$monitor"); [[ -n $amb ]] && say "[$name] $amb"; }
 
   if [[ ${DRY:-0} == 1 ]]; then
     [[ -n $adopted ]] && printf '[%s] already open: would reuse window %s\n' "$name" "$win"
@@ -670,7 +711,8 @@ main() {
     menu) cmd_menu ;;
     init) cmd_init ;;
     example) example_conf ;;
-    check) load_conf; p=$(validate_conf); [[ -n $p ]] && { printf '%s\n' "$p"; exit 1; }; echo ok ;;
+    check) load_conf; p=$(validate_conf); p+=$(check_monitors)
+           [[ -n $p ]] && { printf '%s\n' "$p" | sed '/^$/d' >&2; exit 1; }; echo ok ;;
     install) cmd_install ;;
     uninstall) cmd_uninstall ;;
     -v|--version|version) echo "snapboot $VERSION" ;;

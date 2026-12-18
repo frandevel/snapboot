@@ -28,7 +28,7 @@ check "browser windows are never 'single'" bash -c '! grep -qF "single = yes" <<
 printf '%s\n' "$out" > "$T/conf/cap.conf"
 check "capture output is a valid config" env SNAPBOOT_CONFIG=$T/conf/cap.conf $S check
 $S capture >/dev/null; $S capture >/dev/null
-check "capture writes the config and keeps a backup" test -s "$SNAPBOOT_CONFIG" -a -n "$(ls "$SNAPBOOT_CONFIG".bak-* 2>/dev/null | head -1)"
+check "capture writes the config and keeps a backup" test -s "$SNAPBOOT_CONFIG" -a -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* 2>/dev/null | head -1)"
 check "--skip-class leaves windows out" test "$($S capture --stdout --skip-class '^(calc|mpv)$' | grep -c '^\[app ')" = 8
 
 echo "== the cable moved: same monitors on other ports"
@@ -66,8 +66,8 @@ check "prints a plan" has "$dry" "[openbot] already open: would reuse window 0xa
 check "no dispatch was sent" test ! -s "$MOCK_DIR/dispatch.log"
 check "nothing was launched" test ! -s "$MOCK_DIR/launched.log"
 check "no log or state written" test ! -e "$T/state"
-check "float plan: workspace, resize, move to absolute position" has "$dry" "hl.dsp.window.move({ window = \"address:0xa9\", x = 1500, y = 1700 })"
-check "geometry in layout pixels (scale 1.5, bar 30 px)" has "$dry" "hl.dsp.window.resize({ window = \"address:0xa9\", x = 640, y = 479 })"
+check "float plan: workspace, resize, move to absolute position" has "$dry" "hl.dsp.window.move({ window = \"address:0xa9\", x = 1500, y = 1700, relative = false })"
+check "geometry in layout pixels (scale 1.5, bar 30 px)" has "$dry" "hl.dsp.window.resize({ window = \"address:0xa9\", x = 640, y = 479, relative = false })"
 
 echo "== apply: real run against the fake compositor"
 aurora
@@ -138,7 +138,7 @@ SECONDS=0; $S apply >"$T/apply.out" 2>&1; el=$SECONDS
 dl=$(disp); lg=$(cat "$T/state/snapboot.log")
 check "fast app: desktop 3 of the LG on DP-1 = workspace 13, silently" has "$dl" '"13", follow = false, window = "address:0x55aa0065"'
 check "slow app (2 s): waited for and placed" has "$lg" "[slow] ok:"
-check "slow app floats with exact size and position" has "$dl" 'resize({ window = "address:0x55aa0066", x = 1280, y = 1410 })' 
+check "slow app floats with exact size and position" has "$dl" 'resize({ window = "address:0x55aa0066", x = 1280, y = 1410, relative = false })' 
 check "app that never shows: skipped after its timeout, run goes on" has "$lg" "[never] no window after 1s, skipped"
 check "…and the next entries still ran" has "$lg" "[chrome-b] ok:"
 check "already running single-instance app: reused, not started again" test "$(CNT '^oneapp$' launched.log)" = 0
@@ -212,7 +212,7 @@ $S remove openbot-2 >/dev/null
 check "remove drops the entry" bash -c "! grep -q 'openbot-2' $SNAPBOOT_CONFIG"
 check "…and nothing else" bash -c "grep -c '^\[app ' $SNAPBOOT_CONFIG | grep -qx 5"
 check "remove an unknown entry fails" bash -c "! $S remove nope 2>/dev/null"
-check "backups are kept" test -n "$(ls "$SNAPBOOT_CONFIG".bak-* | head -1)"
+check "backups are kept (in the state dir)" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* | head -1)"
 echo 0xnone >"$MOCK_DIR/active"; check "add with no focused window fails clearly" bash -c "$S add 2>&1 | grep -q 'No window has the focus'"
 
 echo "== install / uninstall"
@@ -230,6 +230,39 @@ printf 'o.exec_on_start("/home/u/.local/bin/escritorios-restaurar")\n' > "$SNAPB
 check "install warns about escritorios-restaurar" bash -c "$S install | grep -q 'escritorios-restaurar'"
 rm -f "$SNAPBOOT_AUTOSTART"; $S install >/dev/null; check "install creates autostart.lua if missing" grep -q 'snapboot apply' "$SNAPBOOT_AUTOSTART"
 $S uninstall >/dev/null; check "…and uninstall empties it again" test ! -s "$SNAPBOOT_AUTOSTART" -o "$(grep -c snapboot "$SNAPBOOT_AUTOSTART")" = 0
+
+echo "== monitor names: part of the description, any case"
+aurora
+printf '[settings]\nstartup_delay = 0\nlauncher =\n[app part]\nclass = ^calc$\nmonitor = dell s3425dw\ndesktop = 2\nsingle = yes\n[app exact]\nclass = ^mpv$\nmonitor = %s\ndesktop = 1\n[app many]\nclass = ^resources$\nmonitor = LG HDR 4K\ndesktop = 1\n[app none]\nclass = ^openbot$\nmonitor = Nothing Like This\ndesktop = 1\n' "$LG2" >"$T/conf/part.conf"
+export SNAPBOOT_CONFIG=$T/conf/part.conf
+pd=$($S apply --dry-run 2>&1)
+check "partial, lower-case name finds the Dell (workspace 2 of block 0)" has "$pd" 'workspace = "2", follow = false, window = "address:0xa9"'
+check "…without the 'not connected' message" hasnt "$(sect part "$pd")" "not connected"
+check "an exact description still wins" has "$pd" "-> monitor DP-2 (desktop 1 = workspace 21)"
+check "a partial name that matches 3 monitors is reported in the plan" has "$pd" 'monitor "LG HDR 4K" matches 3 monitors (DP-1, DP-2, DP-3); the first one is used'
+check "…and the first one is used" has "$pd" "-> monitor DP-1 (desktop 1 = workspace 11)"
+check "a name that matches nothing still falls back" has "$pd" 'monitor "Nothing Like This" is not connected'
+ck=$($S check 2>&1); rc=$?
+check "check reports the ambiguous name" has "$ck" 'monitor "LG HDR 4K" matches 3 monitors'
+check "…and fails" test "$rc" != 0
+check "check does not complain about a name that matches nothing" hasnt "$ck" "Nothing Like This"
+printf '[app ok]\nclass = ^calc$\nmonitor = DELL S3425DW\ndesktop = 1\n' >"$T/conf/ok.conf"
+check "check passes for a unique partial name" env SNAPBOOT_CONFIG=$T/conf/ok.conf $S check
+cp "$T/conf/ok.conf" "$T/conf/amb.conf"
+$S apply >/dev/null 2>&1; : >"$T/conf/none"
+printf '[settings]\nstartup_delay = 0\nlauncher =\n[app many]\nclass = ^resources$\nmonitor = LG HDR 4K\ndesktop = 1\n' >"$T/conf/part2.conf"
+SNAPBOOT_CONFIG=$T/conf/part2.conf $S apply >/dev/null 2>&1
+check "the log says it when a name is ambiguous" has "$(cat "$T/state/snapboot.log")" '[many] monitor "LG HDR 4K" matches 3 monitors'
+export SNAPBOOT_CONFIG=$T/conf/snapboot.conf
+
+echo "== backups and warnings"
+cp "$T/conf/cap.conf" "$SNAPBOOT_CONFIG"; rm -rf "$T/state/backups"
+for i in 1 2 3 4 5 6 7; do $S add >/dev/null 2>&1; $S remove "$($S list | awk 'END{print $1}')" >/dev/null 2>&1; done
+check "no .bak files are left next to the config" test -z "$(ls "$(dirname "$SNAPBOOT_CONFIG")"/*.bak-* 2>/dev/null)"
+check "only the last 5 backups are kept" test "$(ls "$T/state/backups"/*.bak-* | wc -l)" = 5
+out=$($S capture --stdout)
+check "a command taken from /proc carries a warning about secrets" has "$(sect mpv "$out")" "WARNING: copied from the running process arguments"
+check "…a command from a .desktop file does not" hasnt "$(sect org-gnome-resources "$out")$(sect resources "$out")" "WARNING"
 
 echo "== language"
 check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"
