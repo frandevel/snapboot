@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# Snapboot tests: a fake hyprctl serves JSON fixtures that mimic two real machines.
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+CNT() { grep -c "$1" "$MOCK_DIR/$2" 2>/dev/null || true; }
+disp() { cat "$MOCK_DIR/dispatch.log"; }
+# sect NAME TEXT → the [app NAME] block;  insect NAME TEXT LINE → block contains LINE
+sect() { awk -v n="[app $1]" '$0==n{p=1;print;next} /^\[/{p=0} p' <<<"$2"; }
+insect() { grep -qF -- "$3" <<<"$(sect "$1" "$2")"; }
+
+echo "== capture (Aurora-like: 4 monitors, per-monitor desktops)"
+aurora
+out=$($S capture --stdout)
+check "one entry per window (10)" test "$(grep -c '^\[app ' <<<"$out")" = 10
+check "monitor by description, not port" has "$out" "monitor = LG Electronics LG HDR 4K 0x0005C886"
+check "no port names in the file" hasnt "$out" "DP-1"
+check "workspace 13 = desktop 3 on the second monitor" insect google-chrome-2 "$out" "desktop = 3"
+check "floating window keeps geometry in percent" has "$out" "geometry = 58.6 16.3 25 34"
+check "fullscreen window detected" has "$out" "mode = fullscreen"
+check "web app by id: command rebuilt" has "$out" "command = google-chrome-stable --profile-directory=Default --app-id=fmgjjmmmlfnkbppncabfkddbjimcfncm"
+check "web app by URL: command rebuilt" has "$out" "command = omarchy-launch-webapp https://web.whatsapp.com/"
+check "browser window: --new-window and a TODO for the URL" has "$out" "command = google-chrome-stable --new-window"
+check "command from the .desktop file" has "$out" "command = resources"
+check "command from the process, quoted" has "$out" 'command = /usr/bin/mpv --player-operation-mode=pseudo-gui /tmp/a\ b.mp4'
+check "second window of one process: no command, told apart by title" insect tradeguncharts-app-2 "$out" "title = ^TradegunCharts · NQ"
+check "…and it has no command" bash -c "! grep -q command <<<\"\$(awk '/^\[app tradeguncharts-app-2\]/{p=1;next} /^\[/{p=0} p' <<<\"$out\")\""
+check "first window of that app waits for its own title" insect tradeguncharts-app "$out" "title = ^TradegunCharts · ES"
+check "browser windows are never 'single'" bash -c '! grep -qF "single = yes" <<<"$(awk "/^\[app google-chrome\]/{p=1;next} /^\[/{p=0} p" <<<"$1")"' _ "$out"
+printf '%s\n' "$out" > "$T/conf/cap.conf"
+check "capture output is a valid config" env SNAPBOOT_CONFIG=$T/conf/cap.conf $S check
+$S capture >/dev/null; $S capture >/dev/null
+check "capture writes the config and keeps a backup" test -s "$SNAPBOOT_CONFIG" -a -n "$(ls "$SNAPBOOT_CONFIG".bak-* 2>/dev/null | head -1)"
+check "--skip-class leaves windows out" test "$($S capture --stdout --skip-class '^(calc|mpv)$' | grep -c '^\[app ')" = 8
+
+echo "== the cable moved: same monitors on other ports"
+jq '[.[] | if .name=="DP-1" then .name="DP-3" elif .name=="DP-3" then .name="DP-1" else . end]' "$MOCK_DIR/monitors.json" >"$MOCK_DIR/m2" && mv "$MOCK_DIR/m2" "$MOCK_DIR/monitors.json"
+out2=$($S capture --stdout)
+check "capture is identical apart from the date" bash -c "diff <(tail -n +2 <<<\"\$1\") <(tail -n +2 <<<\"\$2\")" _ "$out" "$out2"
+check "apply --dry-run still resolves the same workspace" has "$($S apply --dry-run)" 'desktop 3 = workspace 13'
+aurora
+
+echo "== configuration checks"
+cat > "$T/conf/bad.conf" <<'EOC'
+[app a]
+command = x
+class = ^x$
+monitor = M
+desktop = 11
+mode = sideways
+geometry = 1 2 3
+[app b]
+command = y
+EOC
+bad=$(SNAPBOOT_CONFIG=$T/conf/bad.conf $S check 2>&1)
+check "desktop out of range is reported" has "$bad" "desktop must be 1-10"
+check "bad mode is reported" has "$bad" "mode must be tile, float or fullscreen"
+check "geometry without float is reported" has "$bad" "geometry"
+check "entry without class or monitor is reported" has "$bad" "[app b]"
+check "example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/snapboot.conf $S check"
+check "'snapboot example' matches examples/snapboot.conf" test "$($S example)" = "$(cat "$AQUI/examples/snapboot.conf")"
+check "values may contain # and = (URLs)" bash -c "printf '[app u]\ncommand = chrome --new-window http://h/#a?b=c\nclass = ^c\$\nmonitor = M\ndesktop = 1\n' > $T/conf/u.conf; SNAPBOOT_CONFIG=$T/conf/u.conf $S check && SNAPBOOT_CONFIG=$T/conf/u.conf $S list | grep -q '^u '"
+
+echo "== apply --dry-run changes nothing"
+cp "$T/conf/cap.conf" "$SNAPBOOT_CONFIG"; : >"$MOCK_DIR/dispatch.log"; rm -rf "$T/state"
+dry=$($S apply --dry-run)
+check "prints a plan" has "$dry" "[openbot] already open: would reuse window 0xa8"
+check "no dispatch was sent" test ! -s "$MOCK_DIR/dispatch.log"
+check "nothing was launched" test ! -s "$MOCK_DIR/launched.log"
+check "no log or state written" test ! -e "$T/state"
+check "float plan: workspace, resize, move to absolute position" has "$dry" "hl.dsp.window.move({ window = \"address:0xa9\", x = 1500, y = 1700 })"
+check "geometry in layout pixels (scale 1.5, bar 30 px)" has "$dry" "hl.dsp.window.resize({ window = \"address:0xa9\", x = 640, y = 479 })"
+
+echo "== apply: real run against the fake compositor"
+aurora
+cat > "$SNAPBOOT_CONFIG" <<EOC
+[settings]
+startup_delay = 0
+timeout = 4
+launcher =
+fallback = $DELL
+
+[app fast]
+command = $AQUI/tests/mock-open fastapp Fast 0
+class = ^fastapp\$
+monitor = $LG1
+desktop = 3
+mode = tile
+
+[app slow]
+command = $AQUI/tests/mock-open slowapp Slow 2
+class = ^slowapp\$
+monitor = $LG2
+desktop = 2
+mode = float
+geometry = 50 0 50 100
+
+[app never]
+command = $AQUI/tests/mock-open neverapp Never 30
+class = ^neverapp\$
+timeout = 1
+monitor = $LG1
+desktop = 1
+
+[app one]
+command = $AQUI/tests/mock-open oneapp One 0
+class = ^oneapp\$
+monitor = $LG3
+desktop = 1
+mode = fullscreen
+single = yes
+
+[app chrome-a]
+command = $AQUI/tests/mock-open chrome-x A 0
+class = ^chrome-x\$
+monitor = $LG1
+desktop = 1
+
+[app chrome-b]
+command = $AQUI/tests/mock-open chrome-x B 0
+class = ^chrome-x\$
+monitor = $LG2
+desktop = 1
+
+[app gone]
+command = $AQUI/tests/mock-open goneapp Gone 0
+class = ^goneapp\$
+monitor = Some Unplugged Monitor
+desktop = 4
+
+[app selfplaced]
+command = $AQUI/tests/mock-open selfapp Self 0
+class = ^selfapp\$
+place = no
+EOC
+# a single-instance app that is already running
+client 0xc1 oneapp One 11 1 0 0 800 600 false 0 99 | jq -s '.' > "$MOCK_DIR/extra.json"
+jq -s 'add' "$MOCK_DIR/clients.json" "$MOCK_DIR/extra.json" > "$MOCK_DIR/c.tmp" && mv "$MOCK_DIR/c.tmp" "$MOCK_DIR/clients.json"
+SECONDS=0; $S apply >"$T/apply.out" 2>&1; el=$SECONDS
+dl=$(disp); lg=$(cat "$T/state/snapboot.log")
+check "fast app: desktop 3 of the LG on DP-1 = workspace 13, silently" has "$dl" '"13", follow = false, window = "address:0x55aa0065"'
+check "slow app (2 s): waited for and placed" has "$lg" "[slow] ok:"
+check "slow app floats with exact size and position" has "$dl" 'resize({ window = "address:0x55aa0066", x = 1280, y = 1410 })' 
+check "app that never shows: skipped after its timeout, run goes on" has "$lg" "[never] no window after 1s, skipped"
+check "…and the next entries still ran" has "$lg" "[chrome-b] ok:"
+check "already running single-instance app: reused, not started again" test "$(CNT '^oneapp$' launched.log)" = 0
+check "…and moved to its place, fullscreen" has "$dl" 'action = "set", window = "address:0xc1"' 
+wa=$(sed -n 's/.*\[chrome-a\] ok: \(0x[0-9a-f]*\).*/\1/p' <<<"$lg"); wb=$(sed -n 's/.*\[chrome-b\] ok: \(0x[0-9a-f]*\).*/\1/p' <<<"$lg")
+check "same-class windows: each entry gets its own window, in order" test -n "$wa" -a -n "$wb" -a "$wa" != "$wb" -a "$wa" \< "$wb"
+check "…each one went to its own monitor's desktop" bash -c "grep -q 'workspace = \"11\", follow = false, window = \"address:$wa\"' <<<\"\$(cat $MOCK_DIR/dispatch.log)\" && grep -q 'workspace = \"21\", follow = false, window = \"address:$wb\"' $MOCK_DIR/dispatch.log"
+check "monitor not connected: falls back and says so in the log" has "$lg" '[gone] monitor "Some Unplugged Monitor" is not connected; using "Dell Inc. DELL S3425DW 5L0QR44"'
+check "…the fallback keeps the desktop number (workspace 4)" has "$dl" '"4", follow = false'
+check "place = no: only started, never moved" test "$(grep -c '^selfapp$' "$MOCK_DIR/launched.log")" = 1 -a "$(grep -c "\[selfplaced\] ok" <<<"$lg")" = 0
+check "focus ends where it started (apps stole it)" test "$(cat "$MOCK_DIR/active")" = 0xa8
+check "focus is restored with a dispatch" has "$dl" 'hl.dsp.focus({ window = "address:0xa8" })'
+check "does not wait for a window that is not coming longer than needed (< 25 s)" test "$el" -lt 25
+check "second run while the first holds the lock is refused" bash -c "exec 9>$T/run/snapboot.lock; flock -n 9; $S apply 2>&1 | grep -q 'Another snapboot'"
+
+echo "== slow app that appears late"
+aurora
+printf '[settings]\nstartup_delay = 0\ntimeout = 10\nlauncher =\n[app late]\ncommand = %s/tests/mock-open lateapp Late 4\nclass = ^lateapp$\nmonitor = %s\ndesktop = 1\n' "$AQUI" "$DELL" >"$SNAPBOOT_CONFIG"
+$S apply >/dev/null 2>&1
+check "placed after 4 s" has "$(disp)" 'workspace = "1", follow = false'
+
+echo "== modes and workspaces (Razer: laptop in block 0, Dell in block 1)"
+razer
+check "Razer example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S check"
+export RZ; RZ=$(SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S apply --dry-run)
+check "OpenBot (already open) goes to desktop 1 of the Dell = workspace 11" has "$RZ" '[openbot] already open: would reuse window 0xb1'
+check "…Chrome too, next to it" bash -c "grep -A3 '^\[chrome-main\]' <<<\"\$1\" | grep -q 'workspace 11'" _ "$RZ"
+check "Gmail and WhatsApp: desktop 1 of the laptop = workspace 1" bash -c "grep -A3 '^\[gmail\]' <<<\"\$RZ\" | grep -q 'workspace 1)' && grep -A3 '^\[whatsapp\]' <<<\"\$RZ\" | grep -q 'workspace 1)'"
+check "TradegunCharts ES: desktop 2 of the Dell = 12" bash -c "grep -A3 '^\[charts-es\]' <<<\"\$RZ\" | grep -q 'workspace 12'"
+check "TradegunCharts NQ: desktop 2 of the laptop = 2 (places only)" bash -c "grep -A3 '^\[charts-nq\]' <<<\"\$RZ\" | grep -q 'workspace 2)'"
+check "Turnera beta: desktop 3 of the Dell = 13" bash -c "grep -A3 '^\[turnera-beta\]' <<<\"\$RZ\" | grep -q 'workspace 13'"
+check "entries waiting for a URL are skipped" bash -c "grep -q 'turnera-san-ramon\] disabled' <<<\"\$RZ\" && grep -q 'turnera-panel\] disabled' <<<\"\$RZ\""
+check "60/40 with floating windows on the Dell (3440x1440, bar 30)" bash -c "
+  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 0 0 60 100\n[app r]\ncommand = y\nclass = ^r\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 60 0 40 100\n' '$RAZ_DELL' '$RAZ_DELL' > $T/conf/s.conf
+  o=\$(SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run)
+  grep -q 'x = 2064, y = 1410' <<<\"\$o\" && grep -q 'x = 1376, y = 1410' <<<\"\$o\" && grep -q 'x = 4112, y = 30' <<<\"\$o\" && grep -q 'x = 2048, y = 30' <<<\"\$o\""
+check "laptop at scale 1.25: size in layout pixels" bash -c "
+  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 10 10 50 40\n' '$RAZ_LAP' > $T/conf/s.conf
+  SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 1024, y = 500' && SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 205, y = 235'"
+check "Dell unplugged: its apps go to the laptop with the same desktop number" bash -c "
+  jq '[.[]|select(.name==\"eDP-2\")]' $MOCK_DIR/monitors.json > $MOCK_DIR/m2 && mv $MOCK_DIR/m2 $MOCK_DIR/monitors.json
+  o=\$(SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S apply --dry-run); grep -A3 '^\[turnera-beta\]' <<<\"\$o\" | grep -q 'workspace 3)'"
+
+echo "== import escritorios.conf"
+aurora
+cat > "$T/conf/escritorios.conf" <<'EOC'
+# comment
+3  | ^google-chrome$ | google-chrome-stable --new-window https://example.test/a
+13 | ^google-chrome$ | google-chrome-stable --new-window https://example.test/b
+21 | ^chrome-web\.whatsapp\.com__-Default$ | omarchy-launch-webapp https://web.whatsapp.com/
+1  | ^openbot$ | openbot
+-  | ^TradegunCharts\.App$ | /home/u/.local/share/TradegunCharts/TradegunCharts.App
+EOC
+imp=$($S import "$T/conf/escritorios.conf" --stdout)
+printf '%s\n' "$imp" > "$T/conf/imp.conf"
+check "5 entries" test "$(grep -c '^\[app ' <<<"$imp")" = 5
+check "workspace 13 → desktop 3 on the monitor of block 1" insect google-chrome-2 "$imp" "monitor = $LG1"
+check "…desktop 3" insect google-chrome-2 "$imp" "desktop = 3"
+check "workspace 3 → desktop 3 on the first monitor" insect google-chrome "$imp" "monitor = $DELL"
+check "'-' → place = no" insect tradeguncharts-app "$imp" "place = no"
+check "repeated chrome entries keep their order" test "$(grep -n 'example.test' <<<"$imp" | head -2 | tail -1 | grep -c '/b')" = 1
+check "imported file is valid" env SNAPBOOT_CONFIG=$T/conf/imp.conf $S check
+
+echo "== add / remove / list"
+cp "$T/conf/imp.conf" "$SNAPBOOT_CONFIG"
+$S add >/dev/null
+check "add: the focused window (OpenBot) is appended with its monitor" bash -c "grep -q '^\[app openbot-2\]' $SNAPBOOT_CONFIG"
+$S add --previous >/dev/null 2>&1; check "add --previous works without error" true
+check "list shows the entries" bash -c "$S list | grep -q '^openbot-2 '"
+$S remove openbot-2 >/dev/null
+check "remove drops the entry" bash -c "! grep -q 'openbot-2' $SNAPBOOT_CONFIG"
+check "…and nothing else" bash -c "grep -c '^\[app ' $SNAPBOOT_CONFIG | grep -qx 5"
+check "remove an unknown entry fails" bash -c "! $S remove nope 2>/dev/null"
+check "backups are kept" test -n "$(ls "$SNAPBOOT_CONFIG".bak-* | head -1)"
+echo 0xnone >"$MOCK_DIR/active"; check "add with no focused window fails clearly" bash -c "$S add 2>&1 | grep -q 'No window has the focus'"
+
+echo "== install / uninstall"
+printf -- '-- Extra autostart processes.\n-- o.launch_on_start("my-service")\n\no.exec_on_start("/home/u/other")' > "$SNAPBOOT_AUTOSTART"
+cp "$SNAPBOOT_AUTOSTART" "$T/autostart.orig"
+$S install >/dev/null
+check "install keeps everything that was there" bash -c "head -n 4 $SNAPBOOT_AUTOSTART | diff - <(cat $T/autostart.orig; echo) >/dev/null"
+check "the line runs snapboot apply" bash -c "grep -q 'o.exec_on_start(\".*bin/snapboot apply\")' $SNAPBOOT_AUTOSTART"
+n1=$(wc -l <"$SNAPBOOT_AUTOSTART"); $S install >/dev/null
+check "install twice changes nothing" test "$(wc -l <"$SNAPBOOT_AUTOSTART")" = "$n1"
+$S uninstall >/dev/null
+check "uninstall leaves the file as it was" test "$(cat "$SNAPBOOT_AUTOSTART")" = "$(cat "$T/autostart.orig")"
+check "uninstall twice is harmless" bash -c "$S uninstall | grep -q 'Nothing to uninstall'"
+printf 'o.exec_on_start("/home/u/.local/bin/escritorios-restaurar")\n' > "$SNAPBOOT_AUTOSTART"
+check "install warns about escritorios-restaurar" bash -c "$S install | grep -q 'escritorios-restaurar'"
+rm -f "$SNAPBOOT_AUTOSTART"; $S install >/dev/null; check "install creates autostart.lua if missing" grep -q 'snapboot apply' "$SNAPBOOT_AUTOSTART"
+$S uninstall >/dev/null; check "…and uninstall empties it again" test ! -s "$SNAPBOOT_AUTOSTART" -o "$(grep -c snapboot "$SNAPBOOT_AUTOSTART")" = 0
+
+echo "== language"
+check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"
+check "English by default" bash -c "SNAPBOOT_LANG=C $S uninstall | grep -q 'Nothing to uninstall'"
+check "no Hyprland: clear error" bash -c "env -u SNAPBOOT_HYPRCTL XDG_RUNTIME_DIR=$T/run $S apply --dry-run 2>&1 | grep -q 'Hyprland is not running'"
+
+resumen

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Fake app: after DELAY seconds a window appears (and steals the focus, like real apps).
+# usage: mock-open CLASS TITLE DELAY [MONITOR_ID WORKSPACE_ID]
+M=${MOCK_DIR:?}; echo "$1" >>"$M/launched.log"
+sleep "${3:-0}"
+(
+  flock 8
+  n=$(( $(cat "$M/counter" 2>/dev/null || echo 100) + 1 )); echo $n >"$M/counter"
+  a=$(printf '0x%x' $((0x55aa0000 + n)))
+  jq --arg a "$a" --arg c "$1" --arg t "$2" --argjson m "${4:-0}" --argjson w "${5:-1}" --argjson p "$n" \
+    '. + [{address:$a,class:$c,initialClass:$c,title:$t,at:[10,40],size:[800,600],floating:false,fullscreen:0,fullscreenClient:0,
+           workspace:{id:$w,name:($w|tostring)},monitor:$m,pid:$p,mapped:true,hidden:false,focusHistoryID:0}]' \
+    "$M/clients.json" >"$M/c.tmp" && mv "$M/c.tmp" "$M/clients.json"
+  echo "$a" >"$M/active"
+) 8>"$M/lock"

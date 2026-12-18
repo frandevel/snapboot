@@ -1,0 +1,681 @@
+#!/usr/bin/env bash
+# Snapboot: open your apps at login and put each one on its monitor, desktop and
+# size. For Omarchy / Hyprland (Lua config). Needs only bash, jq and hyprctl;
+# the menu uses gum. MIT licence.
+set -u
+export LC_NUMERIC=C
+
+VERSION=0.1.0
+HYPRCTL=${SNAPBOOT_HYPRCTL:-hyprctl}
+XCONF=${XDG_CONFIG_HOME:-$HOME/.config}
+XSTATE=${XDG_STATE_HOME:-$HOME/.local/state}
+CONF=${SNAPBOOT_CONFIG:-$XCONF/snapboot/snapboot.conf}
+STATE_DIR=${SNAPBOOT_STATE_DIR:-$XSTATE/snapboot}
+LOG=$STATE_DIR/snapboot.log
+WS_STATE=${SNAPBOOT_WS_STATE:-$XSTATE/omarchy/monitors/workspaces}
+AUTOSTART=${SNAPBOOT_AUTOSTART:-$XCONF/hypr/autostart.lua}
+PROC=${SNAPBOOT_PROC:-/proc}
+APP_DIRS=${SNAPBOOT_APP_DIRS:-$HOME/.local/share/applications:/usr/share/applications:/usr/local/share/applications}
+SELF=$(readlink -f "${BASH_SOURCE[0]}")
+MARK_BEGIN='-- >>> snapboot (managed by "snapboot install"; do not edit) >>>'
+MARK_END='-- <<< snapboot <<<'
+
+# ---------------------------------------------------------------- messages ---
+# Screen texts: English is the key, Spanish the translation. Logs stay in English.
+case ${SNAPBOOT_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}} in es*) L=es ;; *) L=en ;; esac
+declare -A CLASS_COUNT=()
+declare -A ES=(
+  ["error: %s\n"]="error: %s\n"
+  ["No configuration at %s. Run: snapboot capture   (or: snapboot init)"]="No hay configuración en %s. Ejecuta: snapboot capture   (o: snapboot init)"
+  ["Saved %d app(s) to %s\n"]="Guardadas %d aplicaciones en %s\n"
+  ["Previous configuration kept in %s\n"]="La configuración anterior se guarda en %s\n"
+  ["Edit the file to fix the commands marked TODO."]="Edita el fichero para corregir las órdenes marcadas con TODO."
+  ["Created %s\n"]="Creado %s\n"
+  ["%s already exists\n"]="%s ya existe\n"
+  ["Added %s to %s\n"]="Añadida %s a %s\n"
+  ["Removed %s\n"]="Quitada %s\n"
+  ["No such entry: %s"]="No existe la entrada: %s"
+  ["Imported %d app(s) into %s\n"]="Importadas %d aplicaciones en %s\n"
+  ["Installed: autostart line added to %s\n"]="Instalado: línea de autoarranque añadida a %s\n"
+  ["Already installed in %s\n"]="Ya estaba instalado en %s\n"
+  ["Uninstalled: autostart line removed from %s\n"]="Desinstalado: línea de autoarranque quitada de %s\n"
+  ["Nothing to uninstall in %s\n"]="No hay nada que desinstalar en %s\n"
+  ["Warning: %s also starts escritorios-restaurar; remove that line or apps will open twice.\n"]="Aviso: %s también lanza escritorios-restaurar; quita esa línea o las apps se abrirán dos veces.\n"
+  ["Snapboot menu"]="Menú de Snapboot"
+  ["Show the list"]="Ver la lista"
+  ["Add the focused window"]="Añadir la ventana con el foco"
+  ["Remove an entry"]="Quitar una entrada"
+  ["Try one app"]="Probar una sola app"
+  ["Preview everything (dry run)"]="Simular todo (sin abrir nada)"
+  ["Quit"]="Salir"
+  ["Focus the window you want to add. Capturing in %d s…"]="Pon el foco en la ventana que quieres añadir. Capturando en %d s…"
+  ["Entry to remove"]="Entrada que quitar"
+  ["App to try"]="App que probar"
+  ["No entries yet."]="Todavía no hay entradas."
+  ["Press Enter to continue"]="Pulsa Intro para continuar"
+  ["gum is not installed (it ships with Omarchy)."]="gum no está instalado (viene con Omarchy)."
+  ["Hyprland is not running (no HYPRLAND_INSTANCE_SIGNATURE)."]="Hyprland no está en marcha (falta HYPRLAND_INSTANCE_SIGNATURE)."
+  ["No window has the focus."]="Ninguna ventana tiene el foco."
+  ["Another snapboot is already running."]="Ya hay otro snapboot en marcha."
+  ["Cannot resolve the monitor of workspace %s"]="No se puede saber el monitor del escritorio %s"
+  ["Unknown command: %s"]="Orden desconocida: %s"
+  ["%d problem(s) in %s"]="%d problema(s) en %s"
+)
+t() { local f=$1; shift; [[ $L == es && -n ${ES[$f]:-} ]] && f=${ES[$f]}; # shellcheck disable=SC2059
+  printf "$f" "$@"; }
+die() { printf 'snapboot: ' >&2; t 'error: %s\n' "$(t "$@")" >&2; exit 1; }
+
+log() { [[ ${DRY:-0} == 1 ]] && return 0; mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  [[ -f $LOG && $(stat -c %s "$LOG" 2>/dev/null || echo 0) -gt 204800 ]] && mv -f "$LOG" "$LOG.1"
+  printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
+say() { printf '%s\n' "$*"; log "$*"; }
+
+# --------------------------------------------------------------- hyprland ---
+hypr_env_soft() {
+  [[ -n ${SNAPBOOT_HYPRCTL:-} || -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && return 0
+  # Run from ssh or a plain terminal: use the newest Hyprland instance.
+  local d; d=$(ls -1t "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr" 2>/dev/null | head -1)
+  [[ -n $d ]] || return 1
+  export HYPRLAND_INSTANCE_SIGNATURE=$d
+}
+hypr_env() { hypr_env_soft || die "Hyprland is not running (no HYPRLAND_INSTANCE_SIGNATURE)."; }
+monitors_json() { "$HYPRCTL" monitors -j 2>/dev/null || echo '[]'; }
+clients_json()  { "$HYPRCTL" clients -j 2>/dev/null || echo '[]'; }
+active_addr()   { "$HYPRCTL" activewindow -j 2>/dev/null | jq -r '.address? // empty' 2>/dev/null; }
+
+# A Hyprland Lua dispatch. In a dry run it is only printed.
+d() {
+  if [[ ${DRY:-0} == 1 ]]; then printf '    hyprctl dispatch %s\n' "$1"; return 0; fi
+  local out; out=$("$HYPRCTL" dispatch "$1" 2>&1)
+  [[ $out == ok* ]] || log "dispatch failed: $1 -> ${out:-no output}"
+}
+
+# ---------------------------------------------------------- configuration ---
+# Config → JSON {settings:{}, apps:[{_name,_line,key:value…}]}. INI-like:
+#   [settings] / [app NAME], "key = value" lines, whole-line "#" comments.
+conf_json() {
+  [[ -r $CONF ]] || return 1
+  awk '
+    function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s); return s }
+    function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function flush() { if (have) { printf "%s%s}", (first ? "" : ","), cur; first = 0 } }
+    BEGIN { printf "["; first = 1; have = 0 }
+    /^[ \t]*(#|$)/ { next }
+    /^[ \t]*\[/ {
+      flush(); h = trim($0); sub(/^\[/, "", h); sub(/\]$/, "", h); h = trim(h)
+      sec = h; nm = ""; i = index(h, " ")
+      if (i > 0) { sec = substr(h, 1, i - 1); nm = trim(substr(h, i + 1)) }
+      cur = "{\"_sec\":\"" esc(sec) "\",\"_name\":\"" esc(nm) "\",\"_line\":" NR; have = 1; next }
+    {
+      i = index($0, "=")
+      if (i == 0 || !have) { cur = (have ? cur : "{\"_sec\":\"bad\",\"_name\":\"\",\"_line\":" NR) ",\"_bad\":\"" esc(trim($0)) "\""; have = 1; next }
+      k = tolower(trim(substr($0, 1, i - 1))); v = trim(substr($0, i + 1))
+      cur = cur ",\"" esc(k) "\":\"" esc(v) "\""
+    }
+    END { flush(); printf "]" }' "$CONF" \
+  | jq -c '{settings: (map(select(._sec=="settings"))|add // {}), apps: map(select(._sec=="app")), bad: map(select(._sec!="app" and ._sec!="settings"))}'
+}
+
+load_conf() {
+  [[ -r $CONF ]] || die "No configuration at %s. Run: snapboot capture   (or: snapboot init)" "$CONF"
+  CJ=$(conf_json) || die "No configuration at %s. Run: snapboot capture   (or: snapboot init)" "$CONF"
+}
+setting() { jq -r --arg k "$1" --arg d "$2" '.settings[$k] // $d' <<<"$CJ"; }
+
+# Problems with an entry, one per line (empty = fine).
+app_problems() {
+  jq -r '
+    (.mode // "tile") as $m | (.place // "yes") as $p |
+    ( if (.class // "") == "" and (.command // "") == "" then "needs a command or a class"
+      elif (.class // "") == "" and $p != "no" then "needs a class to find its window" else empty end),
+    ( if ($m|test("^(tile|float|fullscreen)$")|not) then "mode must be tile, float or fullscreen" else empty end),
+    ( if $p != "no" and ((.desktop // "")|test("^([1-9]|10)$")|not) then "desktop must be 1-10" else empty end),
+    ( if $p != "no" and (.monitor // "") == "" then "needs a monitor (description)" else empty end),
+    ( if (.geometry // "") != "" and ((.geometry|test("^ *[0-9.]+( +[0-9.]+){3} *$"))|not) then "geometry must be: x y width height (percent)" else empty end),
+    ( if (.geometry // "") != "" and $m != "float" then "geometry only applies to mode = float" else empty end)' <<<"$1"
+}
+
+validate_conf() {
+  local n=0 app name pr
+  while IFS= read -r app; do
+    name=$(jq -r '._name' <<<"$app")
+    [[ -z $name ]] && { echo "line $(jq -r '._line' <<<"$app"): [app] needs a name"; n=$((n+1)); continue; }
+    while IFS= read -r pr; do [[ -n $pr ]] && { echo "[app $name]: $pr"; n=$((n+1)); }; done < <(app_problems "$app")
+  done < <(jq -c '.apps[]' <<<"$CJ")
+  jq -r '.bad[] | "line \(._line): not understood: \(._bad // ._sec)"' <<<"$CJ" | while IFS= read -r l; do echo "$l"; done
+  return "$n"
+}
+
+# ------------------------------------------------------ monitors & places ---
+mon_by_id()  { jq -c --argjson i "$2" 'map(select(.id==$i))|first // empty' <<<"$1"; }
+mon_by_desc() { jq -c --arg d "$2" 'map(select(.description==$d or .name==$d))|first // empty' <<<"$1"; }
+
+# Omarchy gives every monitor a block of ten workspaces (block*10+1 … block*10+10),
+# kept by the monitor's description in $WS_STATE. Slot 3 on the monitor of block 1 is
+# workspace 13. Without the state file the block is read from its current workspace.
+block_of() {
+  local mon=$1 desc name b aws
+  desc=$(jq -r '.description' <<<"$mon"); name=$(jq -r '.name' <<<"$mon")
+  if [[ -r $WS_STATE ]]; then
+    b=$(awk -F'\t' -v d="$desc" '$3==d {print $1; exit}' "$WS_STATE")
+    [[ -z $b ]] && b=$(awk -F'\t' -v n="$name" '$2==n {print $1; exit}' "$WS_STATE")
+  fi
+  if [[ -z ${b:-} ]]; then aws=$(jq -r '.activeWorkspace.id' <<<"$mon"); b=$(( (aws > 0 ? aws - 1 : 0) / 10 )); fi
+  echo "$b"
+}
+ws_id() { echo $(( $(block_of "$1") * 10 + $2 )); }
+# Reverse: workspace id → "slot" on the monitor that owns its block.
+ws_slot() { local id=$1; echo $(( id - ( (id - 1) / 10 ) * 10 )); }
+
+# The monitor that takes the apps of a monitor that is not connected.
+fallback_monitor() {
+  local mons=$1 want f
+  want=$(setting fallback "")
+  if [[ -n $want ]]; then f=$(mon_by_desc "$mons" "$want"); [[ -n $f ]] && { echo "$f"; return; }; fi
+  if [[ -r $WS_STATE ]]; then
+    while IFS=$'\t' read -r _ _ desc; do
+      f=$(mon_by_desc "$mons" "$desc"); [[ -n $f ]] && { echo "$f"; return; }
+    done < <(sort -n "$WS_STATE")
+  fi
+  jq -c 'sort_by(.id)|first // empty' <<<"$mons"
+}
+
+# Geometry in percent of the monitor's usable area (minus bars) → "x y w h" pixels
+# in Hyprland's layout coordinates (scaled, rotation aware).
+geom_px() {  # monitor_json "x y w h"
+  jq -r '(.transform % 2 == 1) as $r |
+    ((if $r then .height else .width end) / .scale | floor) as $w |
+    ((if $r then .width else .height end) / .scale | floor) as $h |
+    [.x, .y, $w, $h, .reserved[0], .reserved[1], .reserved[2], .reserved[3]] | @tsv' <<<"$1" \
+  | awk -F'\t' -v g="$2" 'BEGIN{split(g, p, " ")} {
+      ox = $1 + $5; oy = $2 + $6; ow = $3 - $5 - $7; oh = $4 - $6 - $8
+      printf "%d %d %d %d\n", ox + p[1]*ow/100 + 0.5, oy + p[2]*oh/100 + 0.5, p[3]*ow/100 + 0.5, p[4]*oh/100 + 0.5 }'
+}
+geom_pct() {  # monitor_json "at_x at_y w h" (pixels) → "x y w h" percent, one decimal
+  jq -r '(.transform % 2 == 1) as $r |
+    ((if $r then .height else .width end) / .scale | floor) as $w |
+    ((if $r then .width else .height end) / .scale | floor) as $h |
+    [.x, .y, $w, $h, .reserved[0], .reserved[1], .reserved[2], .reserved[3]] | @tsv' <<<"$1" \
+  | awk -F'\t' -v g="$2" 'BEGIN{split(g, p, " ")} {
+      ox = $1 + $5; oy = $2 + $6; ow = $3 - $5 - $7; oh = $4 - $6 - $8
+      printf "%.1f %.1f %.1f %.1f\n", (p[1]-ox)*100/ow, (p[2]-oy)*100/oh, p[3]*100/ow, p[4]*100/oh }' \
+  | sed -E 's/\.0( |$)/\1/g'
+}
+
+# ----------------------------------------------------------------- capture ---
+trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
+slug() { local s; s=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/\\//g; s/[^a-z0-9]+/-/g; s/^-+|-+$//g'); echo "${s:-app}"; }
+rx_escape() { printf '%s' "$1" | sed -E 's/[][\.^$*+?(){}|]/\\&/g'; }
+BROWSER_RX='^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$'
+
+browser_bin() {  # pid → command name of the browser that owns the window
+  local exe; exe=$(readlink "$PROC/$1/exe" 2>/dev/null)
+  case $exe in
+    */google/chrome/*) echo google-chrome-stable ;;
+    */chromium*) echo chromium ;;
+    */brave*) echo brave ;;
+    */msedge*|*/microsoft-edge*) echo microsoft-edge-stable ;;
+    */vivaldi*) echo vivaldi-stable ;;
+    "") echo google-chrome-stable ;;
+    *) basename "$exe" ;;
+  esac
+}
+desktop_exec() {  # class → Exec line of its .desktop file (field codes removed)
+  local dir f c=$1 lc; lc=$(printf '%s' "$c" | tr 'A-Z' 'a-z'); local IFS=:
+  for dir in $APP_DIRS; do
+    [[ -d $dir ]] || continue
+    for f in "$dir"/*.desktop; do
+      [[ -f $f ]] || continue
+      if grep -Fxiq "StartupWMClass=$c" "$f" 2>/dev/null \
+         || [[ $(basename "$f" .desktop | tr 'A-Z' 'a-z') == "$lc" ]]; then
+        grep -m1 '^Exec=' "$f" | sed -E 's/^Exec=//; s/ %[a-zA-Z]//g; s/[[:space:]]+$//'; return 0
+      fi
+    done
+  done; return 1
+}
+# Best guess at the command that opens a window, plus where the guess came from.
+deduce_command() {  # client_json → "command<TAB>note"
+  local c cls pid cmd
+  cls=$(jq -r '.class' <<<"$1"); pid=$(jq -r '.pid' <<<"$1")
+  if [[ $cls =~ ^(chrome|chromium|brave|msedge)-([a-p]{32})-(.+)$ ]]; then          # Chromium app by id
+    printf '%s --profile-directory=%q --app-id=%s\tweb app (id from window class)\n' "$(browser_bin "$pid")" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}"; return
+  fi
+  if [[ $cls =~ ^chrome-([A-Za-z0-9.-]+)__-(.+)$ ]]; then                              # web app by URL (root path)
+    local url="https://${BASH_REMATCH[1]}/"
+    if command -v omarchy-launch-webapp >/dev/null 2>&1 || [[ -n ${SNAPBOOT_ASSUME_OMARCHY:-} ]]; then
+      printf 'omarchy-launch-webapp %s\tweb app; URL guessed from the window class\n' "$url"
+    else printf '%s --app=%s\tweb app; URL guessed from the window class\n' "$(browser_bin "$pid")" "$url"; fi; return
+  fi
+  if [[ $cls =~ $BROWSER_RX ]]; then
+    printf '%s --new-window\tTODO: add the URL this window should open\n' "$(browser_bin "$pid")"; return
+  fi
+  if cmd=$(desktop_exec "$cls"); then printf '%s\tfrom its .desktop file\n' "$cmd"; return; fi
+  if [[ -r $PROC/$pid/cmdline ]]; then
+    cmd=$(tr '\0' '\n' <"$PROC/$pid/cmdline" | while IFS= read -r a; do printf '%q ' "$a"; done)
+    cmd=${cmd% }
+    if [[ -n $cmd ]]; then printf '%s\tfrom the running process\n' "$cmd"; return; fi
+  fi
+  printf '%s\tTODO: could not deduce the command\n' "TODO"
+}
+
+# One [app] block for a client. $1 client JSON, $2 monitors JSON, $3 entry name,
+# $4 "launch" (it opens the app) or "adopt" (another entry already opened the process).
+app_block() {
+  local cl=$1 mons=$2 name=$3 how=$4 cls title mode mon desc ws slot geom cmd note fs fl at sz
+  cls=$(jq -r '.class' <<<"$cl"); title=$(jq -r '.title' <<<"$cl")
+  fs=$(jq -r '.fullscreen' <<<"$cl"); fl=$(jq -r '.floating' <<<"$cl")
+  mode=tile; [[ $fl == true ]] && mode=float; [[ $fs == 2 || $fs == 3 ]] && mode=fullscreen
+  mon=$(mon_by_id "$mons" "$(jq -r '.monitor' <<<"$cl")"); desc=$(jq -r '.description' <<<"$mon")
+  ws=$(jq -r '.workspace.id' <<<"$cl"); slot=$(ws_slot "$ws")
+  printf '\n# %s\n[app %s]\n' "window title when captured: ${title:0:70}" "$name"
+  if [[ $how == launch ]]; then
+    IFS=$'\t' read -r cmd note < <(deduce_command "$cl")
+    [[ $note == TODO* ]] && printf '# %s\n' "$note"
+    printf 'command = %s\n' "$cmd"
+    [[ $note != TODO* ]] && printf '# (command: %s; edit it by hand if it is not right)\n' "$note"
+  else
+    printf '# opened by an earlier entry (same process); this one only places its window\n'
+  fi
+  printf 'class = ^%s$\n' "$(rx_escape "$cls")"
+  [[ $how == adopt || ${CLASS_COUNT[$cls]:-1} -gt 1 && ! $cls =~ $BROWSER_RX ]] && printf 'title = ^%s\n' "$(rx_escape "$(awk -F' · ' '{print (NF>1 ? $1 " · " $2 : $1)}' <<<"$title")")"
+  printf 'monitor = %s\ndesktop = %s\nmode = %s\n' "$desc" "$slot" "$mode"
+  if [[ $mode == float ]]; then
+    at=$(jq -r '.at|"\(.[0]) \(.[1])"' <<<"$cl"); sz=$(jq -r '.size|"\(.[0]) \(.[1])"' <<<"$cl")
+    geom=$(geom_pct "$mon" "$at $sz"); printf 'geometry = %s\n' "$geom"
+  fi
+  [[ $cls =~ $BROWSER_RX ]] || printf 'single = yes\n'
+}
+
+# Windows worth saving: mapped, visible, on a regular workspace.
+capturable() { jq -c --arg skip "${1:-}" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+                 and ($skip == "" or (.class|test($skip)|not))) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
+
+example_conf() {
+  cat <<'EOF'
+# Snapboot configuration.
+#
+# Snapboot opens these apps when you log in and puts each window on its monitor,
+# desktop and size. Entries run in file order. Lines starting with # are comments
+# (a # inside a line is part of the value). Create this file from what is on your
+# screen now with:  snapboot capture     Preview without touching anything:  snapboot apply --dry-run
+
+[settings]
+# Seconds to wait after login before opening anything (let the bar and the shell start).
+startup_delay = 3
+# Seconds to wait for each app's window before giving up and going on with the next.
+timeout = 30
+# Where apps go when their monitor is not connected (monitor description). Empty =
+# the monitor that owns Omarchy's first workspaces.
+fallback =
+# Put the keyboard focus back where it was after placing each window.
+restore_focus = yes
+# Command prefix that starts apps (Omarchy: uwsm-app --). Empty = start them directly.
+launcher = uwsm-app --
+
+# One block per app. Every key but command/class/monitor/desktop is optional.
+#
+#   command  = how to start it (run by bash -c). Leave it out to only place a window that
+#              another entry (or the app itself) opens: it is looked for by class/title.
+#   class    = regular expression for the Hyprland window class.
+#   title    = optional regular expression for the title. Several windows of one app
+#              (browser windows, charts) are told apart by the order they are opened in,
+#              or by their title when the app sets it itself.
+#   monitor  = monitor description as in "hyprctl monitors" (survives changing the port).
+#   desktop  = Omarchy desktop 1-10 on that monitor (Super + number).
+#   mode     = tile (default), float or fullscreen.
+#   geometry = only for float: "x y width height" in percent of the monitor's usable area.
+#   single   = yes: if a window already matches, use it and do not start the app again.
+#   place    = no: only start the app (it places its own windows).
+#   timeout  = seconds to wait for this window (default: [settings] timeout).
+#   enabled  = no to skip the entry without deleting it.
+
+# [app notes]
+# command  = obsidian
+# class    = ^obsidian$
+# monitor  = DELL S3425DW
+# desktop  = 1
+# mode     = tile
+#
+# Left 60 %, right 40 % of the same monitor (floating windows keep exact proportions):
+# [app editor]
+# command  = code
+# class    = ^Code$
+# monitor  = DELL S3425DW
+# desktop  = 2
+# mode     = float
+# geometry = 0 0 60 100
+# single   = yes
+#
+# [app chat]
+# command  = signal-desktop
+# class    = ^signal$
+# monitor  = DELL S3425DW
+# desktop  = 2
+# mode     = float
+# geometry = 60 0 40 100
+EOF
+}
+
+write_conf_header() { example_conf | sed -n '1,/^# Command prefix/p;/^launcher =/p' ; }
+
+cmd_capture() {
+  local out=$CONF stdout=0 skip="" a
+  while [[ $# -gt 0 ]]; do case $1 in
+    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;;
+    *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  hypr_env
+  local mons cls list n=0 i name cl how
+  mons=$(monitors_json); cls=$(clients_json | capturable "$skip")
+  declare -A seen_slug=() seen_class=() ; CLASS_COUNT=()
+  while IFS= read -r c; do CLASS_COUNT[$c]=$(( ${CLASS_COUNT[$c]:-0} + 1 )); done < <(jq -r '.[].class' <<<"$cls")
+  local body="" settings=""
+  if [[ -r $CONF ]] && CJ=$(conf_json); then
+    settings=$(awk '/^\[settings\]/{p=1} /^\[/&&!/^\[settings\]/{p=0} p{l[++n]=$0} END{while(n>0&&(l[n]~/^#/||l[n]==""))n--; for(i=1;i<=n;i++)print l[i]}' "$CONF")
+  fi
+  [[ -z $settings ]] && settings=$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')
+  # Browsers first within a workspace keeps repeated windows in screen order.
+  while IFS= read -r cl; do
+    local c; c=$(jq -r '.class' <<<"$cl")
+    name=$(slug "$c"); i=${seen_slug[$name]:-0}; seen_slug[$name]=$((i+1)); [[ $i -gt 0 ]] && name="$name-$((i+1))"
+    how=launch
+    # A second window of a non-browser app is opened by the first one's process.
+    if [[ ! $c =~ $BROWSER_RX && -n ${seen_class[$c]:-} ]]; then how=adopt; fi
+    seen_class[$c]=1
+    body+=$(app_block "$cl" "$mons" "$name" "$how")$'\n'; n=$((n+1))
+  done < <(jq -c '.[]' <<<"$cls")
+  local text
+  text=$(printf '# Written by "snapboot capture" on %s. Edit freely; run "snapboot apply --dry-run" to preview.\n\n%s\n%s\n' \
+        "$(date '+%F %T')" "$settings" "$body")
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
+  mkdir -p "$(dirname "$out")"
+  if [[ -s $out ]]; then cp -f "$out" "$out.bak-$(date +%Y%m%d-%H%M%S)"; t "Previous configuration kept in %s\n" "$out.bak-*"; fi
+  printf '%s\n' "$text" >"$out"; t "Saved %d app(s) to %s\n" "$n" "$out"
+  grep -q TODO "$out" && { t "Edit the file to fix the commands marked TODO."; echo; }
+}
+
+cmd_init() {
+  [[ -e $CONF ]] && { t "%s already exists\n" "$CONF"; return 0; }
+  mkdir -p "$(dirname "$CONF")"; example_conf >"$CONF"; t "Created %s\n" "$CONF"
+}
+
+# Add the focused window (or the previous one, or one after a delay) to the config.
+cmd_add() {
+  local delay=0 prev=0 a
+  while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  hypr_env
+  [[ $delay -gt 0 ]] && sleep "$delay"
+  local cl
+  if [[ $prev == 1 ]]; then cl=$(clients_json | jq -c '[.[]|select(.focusHistoryID==1)]|first // empty')
+  else a=$(active_addr); [[ -n $a ]] && cl=$(clients_json | jq -c --arg a "$a" '[.[]|select(.address==$a)]|first // empty'); fi
+  [[ -n ${cl:-} ]] || die "No window has the focus."
+  [[ -e $CONF ]] || cmd_init >/dev/null
+  CJ=$(conf_json) || CJ='{"settings":{},"apps":[]}'
+  local c pid name how=launch i=1
+  c=$(jq -r '.class' <<<"$cl"); pid=$(jq -r '.pid' <<<"$cl"); name=$(slug "$c")
+  while jq -e --arg n "$name" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null 2>&1; do i=$((i+1)); name="$(slug "$c")-$i"; done
+  [[ $c =~ $BROWSER_RX ]] || { jq -e --arg c "^$(rx_escape "$c")\$" '.apps[]|select(.class==$c and ((.command // "") != ""))' <<<"$CJ" >/dev/null 2>&1 && how=adopt; }
+  cp -f "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+  app_block "$cl" "$(monitors_json)" "$name" "$how" >>"$CONF"
+  t "Added %s to %s\n" "$name" "$CONF"
+}
+
+cmd_remove() {
+  [[ $# -eq 1 ]] || die "Unknown command: %s" "remove"
+  load_conf
+  jq -e --arg n "$1" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null || die "No such entry: %s" "$1"
+  cp -f "$CONF" "$CONF.bak-$(date +%Y%m%d-%H%M%S)"
+  awk -v n="$1" '
+    /^[ \t]*\[/ { h=$0; sub(/^[ \t]*\[[ \t]*/,"",h); sub(/[ \t]*\].*$/,"",h); skip = (h == "app " n) }
+    !skip { print }' "$CONF" >"$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
+  t "Removed %s\n" "$1"
+}
+
+cmd_list() {
+  load_conf
+  jq -r '.apps[] | [._name, (.monitor // "-"), (.desktop // "-"), (.mode // "tile"), (.geometry // ""), (.enabled // "yes")] | @tsv' <<<"$CJ" \
+  | awk -F'\t' 'BEGIN{printf "%-18s %-34s %-4s %-10s %-18s %s\n","NAME","MONITOR","DESK","MODE","GEOMETRY","ON"}
+                {printf "%-18s %-34.34s %-4s %-10s %-18s %s\n",$1,$2,$3,$4,$5,$6}'
+}
+
+# ------------------------------------------------------------------- import ---
+cmd_import() {
+  local src=${SNAPBOOT_IMPORT_DEFAULT:-$XCONF/omarchy/escritorios.conf} out=$CONF stdout=0
+  while [[ $# -gt 0 ]]; do case $1 in --stdout) stdout=1 ;; --output) out=$2; shift ;; *) src=$1 ;; esac; shift; done
+  [[ -r $src ]] || die "No such entry: %s" "$src"
+  local mons=[]; hypr_env_soft && mons=$(monitors_json)
+  local text n=0 ws cls cmd name b slot desc i
+  declare -A seen=()
+  text=$(printf '# Imported from %s on %s\n\n%s\n' "$src" "$(date '+%F %T')" "$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')")
+  while IFS='|' read -r ws cls cmd; do
+    ws=$(trim "$ws"); cls=$(trim "$cls"); cmd=$(trim "$cmd")
+    [[ -z $ws || $ws == \#* || -z $cmd ]] && continue
+    name=$(slug "$cls"); i=${seen[$name]:-0}; seen[$name]=$((i+1)); [[ $i -gt 0 ]] && name="$name-$((i+1))"
+    text+=$'\n'"[app $name]"$'\n'"command = $cmd"$'\n'"class = $cls"$'\n'
+    if [[ $ws == - ]]; then text+="place = no"$'\n'
+    else
+      b=$(( (ws - 1) / 10 )); slot=$(( ws - b * 10 )); desc=""
+      [[ -r $WS_STATE ]] && desc=$(awk -F'\t' -v b="$b" '$1==b {print $3; exit}' "$WS_STATE")
+      if [[ -z $desc ]]; then   # live fallback: whichever monitor shows a workspace of that block
+        desc=$(jq -r --argjson lo $((b*10+1)) --argjson hi $((b*10+10)) '[.[]|select(.activeWorkspace.id>=$lo and .activeWorkspace.id<=$hi)]|first|.description // empty' <<<"$mons")
+      fi
+      if [[ -z $desc ]]; then desc="TODO"; echo "snapboot: $(t "Cannot resolve the monitor of workspace %s" "$ws")" >&2; fi
+      text+="monitor = $desc"$'\n'"desktop = $slot"$'\n'"mode = tile"$'\n'
+    fi
+    text+="single = no"$'\n'; n=$((n+1))
+  done <"$src"
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
+  mkdir -p "$(dirname "$out")"; [[ -s $out ]] && cp -f "$out" "$out.bak-$(date +%Y%m%d-%H%M%S)"
+  printf '%s\n' "$text" >"$out"; t "Imported %d app(s) into %s\n" "$n" "$out"
+}
+
+# -------------------------------------------------------------------- apply ---
+declare -A CLAIMED=()
+
+matching() {  # class_rx title_rx → addresses of live windows (sorted)
+  clients_json | jq -r --arg c "$1" --arg t "$2" '.[] | select((.mapped // true) and (.class|test($c)) and ($t=="" or (.title|test($t)))) | .address' | sort
+}
+unclaimed() { local a; while IFS= read -r a; do [[ -n $a && -z ${CLAIMED[$a]:-} ]] && echo "$a"; done; }
+
+place_window() {  # addr monitor_json slot mode geometry
+  local addr=$1 mon=$2 slot=$3 mode=$4 geom=$5 ws w fl=false fs=0 cur px
+  ws=$(ws_id "$mon" "$slot"); w="window = \"address:$addr\""
+  cur=$(clients_json | jq -c --arg a "$addr" '[.[]|select(.address==$a)]|first // {}')
+  fl=$(jq -r '.floating // false' <<<"$cur"); fs=$(jq -r '.fullscreen // 0' <<<"$cur")
+  d "hl.dsp.window.move({ workspace = \"$ws\", follow = false, $w })"
+  case $mode in
+    tile)
+      [[ $fs == 2 || $fs == 3 ]] && d "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"unset\", $w })"
+      [[ $fl == true ]] && d "hl.dsp.window.float({ action = \"off\", $w })" ;;
+    float)
+      [[ $fl == true ]] || d "hl.dsp.window.float({ action = \"on\", $w })"
+      if [[ -n $geom ]]; then
+        px=$(geom_px "$mon" "$geom"); local X Y W H; read -r X Y W H <<<"$px"
+        d "hl.dsp.window.resize({ $w, x = $W, y = $H })"
+        d "hl.dsp.window.move({ $w, x = $X, y = $Y })"
+      fi ;;
+    fullscreen)
+      [[ $fl == true ]] && d "hl.dsp.window.float({ action = \"off\", $w })"
+      d "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", $w })" ;;
+  esac
+  PLACED_WS=$ws
+}
+
+fld() { jq -r --arg k "$1" --arg d "${2:-}" '.[$k] // $d' <<<"$APP"; }
+# Open one entry and place its window. Echoes one status line.
+apply_app() {
+  local app=$1 name cmd cls title monitor desk mode geom single place tmo en
+  APP=$app; local f=fld
+  name=$($f _name); cmd=$($f command); cls=$($f class); title=$($f title); monitor=$($f monitor)
+  desk=$($f desktop); mode=$($f mode tile); geom=$($f geometry); single=$($f single no); place=$($f place yes)
+  tmo=$($f timeout "$(setting timeout 30)"); en=$($f enabled yes)
+  [[ $en == no ]] && { say "[$name] disabled, skipped"; return; }
+  local pr; pr=$(app_problems "$app"); [[ -n $pr ]] && { say "[$name] invalid entry, skipped: ${pr//$'\n'/; }"; return; }
+
+  local launcher; launcher=$(setting launcher "uwsm-app --")
+  [[ -z $launcher || $launcher == "uwsm-app --" && -z $(command -v uwsm-app) ]] && launcher=""
+  local before win="" adopted=""
+  before=$(matching "$cls" "$title")
+  # Already open and single: use it instead of starting it again.
+  if [[ -n $cls && $single == yes ]]; then win=$(echo "$before" | unclaimed | head -1); [[ -n $win ]] && adopted=1; fi
+
+  if [[ -z $win && -n $cmd ]]; then
+    if [[ ${DRY:-0} == 1 ]]; then printf '[%s] start: %s%s\n' "$name" "${launcher:+$launcher }" "$cmd"
+    else
+      say "[$name] start: $cmd"
+      # shellcheck disable=SC2086
+      setsid $launcher bash -c "$cmd" >/dev/null 2>&1 </dev/null 9>&- &
+    fi
+  elif [[ -z $win && -z $cmd && ${DRY:-0} == 1 ]]; then printf '[%s] no command: only places a matching window\n' "$name"; fi
+
+  if [[ $place == no ]]; then [[ ${DRY:-0} == 1 ]] && echo "    (place = no: its own rules place the window)"; return; fi
+  [[ -z $cls ]] && return
+
+  local mons mon fb="" t0 i
+  mons=$(monitors_json); mon=$(mon_by_desc "$mons" "$monitor")
+  if [[ -z $mon ]]; then
+    mon=$(fallback_monitor "$mons"); fb=$(jq -r '.description' <<<"$mon")
+    say "[$name] monitor \"$monitor\" is not connected; using \"$fb\""
+  fi
+  [[ -z $mon ]] && { say "[$name] no monitor available, window not placed"; return; }
+
+  if [[ ${DRY:-0} == 1 ]]; then
+    [[ -n $adopted ]] && printf '[%s] already open: would reuse window %s\n' "$name" "$win"
+    place_window "${win:-NEW-WINDOW}" "$mon" "$desk" "$mode" "$geom"
+    echo "    -> monitor $(jq -r '.name' <<<"$mon") (desktop $desk = workspace $(ws_id "$mon" "$desk")), $mode${geom:+, geometry $geom %}"
+    return
+  fi
+
+  # Wait for the window: a new one (not in $before), or an unclaimed existing one when
+  # there is no command to start.
+  if [[ -z $win ]]; then
+    local n=$(( tmo * 2 ))
+    for ((i = 0; i < n; i++)); do
+      if [[ -n $cmd ]]; then win=$(comm -13 <(echo "$before") <(matching "$cls" "$title") | unclaimed | head -1)
+      else win=$(matching "$cls" "$title" | unclaimed | head -1); fi
+      [[ -n $win ]] && break; sleep 0.5
+    done
+    # Single-instance app that was already running: its only window is the one to use.
+    if [[ -z $win && -n $cmd ]]; then
+      local only; only=$(matching "$cls" "$title" | unclaimed)
+      [[ $(echo "$only" | grep -c .) -eq 1 ]] && { win=$only; adopted=1; }
+    fi
+  fi
+  if [[ -z $win ]]; then say "[$name] no window after ${tmo}s, skipped"; return; fi
+  CLAIMED[$win]=1
+  local prev="" ws; prev=$(active_addr)
+  place_window "$win" "$mon" "$desk" "$mode" "$geom"; ws=$PLACED_WS
+  [[ $(setting restore_focus yes) == yes && -n $prev && $prev != "$win" ]] && d "hl.dsp.focus({ window = \"address:$prev\" })"
+  say "[$name] ok: ${adopted:+reused window }$win -> $(jq -r '.name' <<<"$mon") workspace $ws ($mode)${fb:+, fallback monitor}"
+}
+
+cmd_apply() {
+  DRY=0; local only="" lock
+  while [[ $# -gt 0 ]]; do case $1 in --dry-run|-n) DRY=1 ;; --only) only=$2; shift ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  hypr_env; load_conf
+  local problems; problems=$(validate_conf); if [[ -n $problems ]]; then printf '%s\n' "$problems" >&2; fi
+  if [[ $DRY == 0 ]]; then
+    exec 9>"${XDG_RUNTIME_DIR:-/tmp}/snapboot.lock"; flock -n 9 || die "Another snapboot is already running."
+    log "== apply start (config $CONF)"
+    [[ -z $only ]] && sleep "$(setting startup_delay 3)"
+  else echo "# snapboot dry run: nothing is opened or moved"; fi
+  local app n=0 first; first=$([[ $DRY == 0 ]] && active_addr)
+  while IFS= read -r -u3 app; do
+    [[ -n $only && $(jq -r '._name' <<<"$app") != "$only" ]] && continue
+    apply_app "$app"; n=$((n+1))
+  done 3< <(jq -c '.apps[]' <<<"$CJ")
+  [[ -n $only && $n -eq 0 ]] && die "No such entry: %s" "$only"
+  if [[ $DRY == 0 ]]; then
+    # Apps that place themselves (place = no) may take the focus when they open.
+    [[ $(setting restore_focus yes) == yes && -n $first && $(active_addr) != "$first" ]] && d "hl.dsp.focus({ window = \"address:$first\" })"
+    log "== apply end"
+  fi
+  return 0
+}
+
+# ------------------------------------------------------- install / uninstall ---
+cmd_install() {
+  mkdir -p "$(dirname "$AUTOSTART")"; [[ -e $AUTOSTART ]] || : >"$AUTOSTART"
+  if grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then t "Already installed in %s\n" "$AUTOSTART"; return 0; fi
+  grep -q 'escritorios-restaurar' "$AUTOSTART" && t "Warning: %s also starts escritorios-restaurar; remove that line or apps will open twice.\n" "$AUTOSTART"
+  local bin=$SELF; command -v snapboot >/dev/null 2>&1 && bin=$(command -v snapboot)
+  [[ -s $AUTOSTART && $(tail -c1 "$AUTOSTART" | wc -l) -eq 0 ]] && echo >>"$AUTOSTART"
+  { echo "$MARK_BEGIN"; printf 'o.exec_on_start(%s)\n' "\"$bin apply\""; echo "$MARK_END"; } >>"$AUTOSTART"
+  t "Installed: autostart line added to %s\n" "$AUTOSTART"
+}
+cmd_uninstall() {
+  if [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then
+    cp -f "$AUTOSTART" "$AUTOSTART.snapboot-bak"
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$AUTOSTART" >"$AUTOSTART.tmp" && mv -f "$AUTOSTART.tmp" "$AUTOSTART"
+    rm -f "$AUTOSTART.snapboot-bak"
+    t "Uninstalled: autostart line removed from %s\n" "$AUTOSTART"
+  else t "Nothing to uninstall in %s\n" "$AUTOSTART"; fi
+}
+
+# --------------------------------------------------------------------- menu ---
+cmd_menu() {
+  command -v gum >/dev/null 2>&1 || die "gum is not installed (it ships with Omarchy)."
+  [[ -e $CONF ]] || cmd_init >/dev/null
+  local sel names
+  while :; do
+    sel=$(gum choose --header "$(t "Snapboot menu")" "$(t "Show the list")" "$(t "Add the focused window")" "$(t "Remove an entry")" \
+          "$(t "Try one app")" "$(t "Preview everything (dry run)")" "$(t "Quit")") || return 0
+    names=$(conf_json 2>/dev/null | jq -r '.apps[]._name')
+    case $sel in
+      "$(t "Show the list")") cmd_list 2>&1 | gum pager ;;
+      "$(t "Add the focused window")")
+        local s; for s in 5 4 3 2 1; do gum style --foreground 212 "$(t "Focus the window you want to add. Capturing in %d s…" "$s")" | head -1; sleep 1; done
+        cmd_add 2>&1 | gum pager ;;
+      "$(t "Remove an entry")") [[ -z $names ]] && { t "No entries yet."; echo; continue; }
+        s=$(gum choose --header "$(t "Entry to remove")" $names) && cmd_remove "$s" ;;
+      "$(t "Try one app")") [[ -z $names ]] && { t "No entries yet."; echo; continue; }
+        s=$(gum choose --header "$(t "App to try")" $names) && cmd_apply --only "$s" 2>&1 | gum pager ;;
+      "$(t "Preview everything (dry run)")") cmd_apply --dry-run 2>&1 | gum pager ;;
+      *) return 0 ;;
+    esac
+  done
+}
+
+usage() {
+  cat <<EOF
+snapboot $VERSION - open your apps at login and place each window.
+
+  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX]
+                                  save the current layout as the configuration
+  snapboot apply [--dry-run] [--only NAME]
+                                  open the apps and place them (run at login)
+  snapboot add [--delay SECONDS | --previous]
+                                  add the focused window to the configuration
+  snapboot remove NAME            remove an entry
+  snapboot list                   show the entries
+  snapboot import [FILE] [--stdout]
+                                  convert Omarchy's escritorios.conf
+  snapboot menu                   interactive menu (gum)
+  snapboot init                   create an example configuration
+  snapboot install | uninstall    add / remove the autostart line (~/.config/hypr/autostart.lua)
+
+Configuration: $CONF
+Log:           $LOG
+EOF
+}
+
+main() {
+  local c=${1:-help}; [[ $# -gt 0 ]] && shift
+  case $c in
+    capture) cmd_capture "$@" ;;
+    apply) cmd_apply "$@" ;;
+    add) cmd_add "$@" ;;
+    remove|rm) cmd_remove "$@" ;;
+    list|ls) cmd_list ;;
+    import) cmd_import "$@" ;;
+    menu) cmd_menu ;;
+    init) cmd_init ;;
+    example) example_conf ;;
+    check) load_conf; p=$(validate_conf); [[ -n $p ]] && { printf '%s\n' "$p"; exit 1; }; echo ok ;;
+    install) cmd_install ;;
+    uninstall) cmd_uninstall ;;
+    -v|--version|version) echo "snapboot $VERSION" ;;
+    help|-h|--help) usage ;;
+    *) die "Unknown command: %s" "$c" ;;
+  esac
+}
+main "$@"

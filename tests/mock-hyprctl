@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Fake hyprctl for the tests: serves JSON from $MOCK_DIR and records every dispatch.
+M=${MOCK_DIR:?}
+case ${1:-} in
+  monitors) cat "$M/monitors.json" ;;
+  clients) cat "$M/clients.json" ;;
+  activewindow) jq -c --arg a "$(cat "$M/active" 2>/dev/null)" '[.[]|select(.address==$a)]|first // {}' "$M/clients.json" ;;
+  dispatch)
+    echo "$2" >>"$M/dispatch.log"
+    if [[ $2 =~ hl\.dsp\.focus\(\{\ window\ =\ \"address:([^\"]+)\" ]]; then echo "${BASH_REMATCH[1]}" >"$M/active"; fi
+    echo ok ;;
+  *) echo "mock hyprctl: unsupported $*" >&2; exit 1 ;;
+esac
