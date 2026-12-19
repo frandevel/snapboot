@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import sys
 import time
 
@@ -159,6 +160,45 @@ ES = {
         "Capturar: antes deja tus apps donde las quieras; se guardan todas las ventanas de la pantalla.",
     "Snapboot: the apps to open at login and where each one goes.": "Snapboot: las apps que se abren al iniciar sesión y dónde va cada una.",
     "Edit it with «snapboot ui»; «snapboot example» shows every option.": "Edítalo con «snapboot ui»; «snapboot example» muestra todas las opciones.",
+    "Export…": "Exportar…",
+    "Import…": "Importar…",
+    "Export / Import a file to share": "Exportar / importar un fichero para compartir",
+    "The file holds your apps and their commands, ready to share. Monitors go by model and place (left to right), without serial numbers; comments are left out.": "El fichero lleva tus apps y sus comandos, listo para compartir. Los monitores van por modelo y posición (de izquierda a derecha), sin número de serie; los comentarios no se exportan.",
+    "Export the configuration?": "¿Exportar la configuración?",
+    "Saved URLs can be private (internal pages, documents, open sessions): %s": "Las URL guardadas pueden ser privadas (páginas internas, documentos, sesiones abiertas): %s",
+    "Remove the URLs from the file": "Quitar las URL del fichero",
+    "These commands hold a web address; check it is not private: %s": "Estos comandos llevan una dirección web; comprueba que no sea privada: %s",
+    "Export the configuration": "Exportar la configuración",
+    "That is your own configuration file; choose another name.": "Ese es tu propio fichero de configuración; elige otro nombre.",
+    "Export failed": "La exportación ha fallado",
+    "Exporting…": "Exportando…",
+    "Import a configuration": "Importar una configuración",
+    "This file cannot be imported": "Este fichero no se puede importar",
+    "Reading %s…": "Leyendo %s…",
+    "Import %s": "Importar %s",
+    "MONITORS": "MONITORES",
+    "The file names its monitors by model and place. Choose which of your monitors takes each one.": "El fichero nombra sus monitores por modelo y posición. Elige cuál de tus monitores corresponde a cada uno.",
+    "%s of %s from the left": "%s.º de %s por la izquierda",
+    "guessed by place: check it": "deducido por la posición: revísalo",
+    "same model, by place": "mismo modelo, por posición",
+    "not on this computer: its apps go to the fallback monitor": "no está en este ordenador: sus apps van al monitor de reserva",
+    "Not connected here": "No conectado aquí",
+    "HOW": "CÓMO",
+    "Add to my apps": "Añadir a mis apps",
+    "Replace my apps": "Sustituir mis apps",
+    "COMMANDS THAT WILL RUN AT EVERY LOGIN": "COMANDOS QUE SE EJECUTARÁN EN CADA INICIO DE SESIÓN",
+    "Nothing runs now. Snapboot runs these commands every time you log in: read them before you add them. The file comes from someone else.": "Ahora no se ejecuta nada. Snapboot ejecuta estos comandos cada vez que inicias sesión: léelos antes de añadirlos. El fichero viene de otra persona.",
+    "Not imported (this computer keeps its own): %s": "No se importa (este ordenador conserva el suyo): %s",
+    "The entries of the file are added after yours; the ones you already have are skipped.": "Las entradas del fichero se añaden detrás de las tuyas; las que ya tienes se omiten.",
+    "Your apps are replaced by the ones in the file, with its general settings. Your launcher stays.": "Tus apps se sustituyen por las del fichero, con sus ajustes generales. Tu lanzador se mantiene.",
+    "Already in your configuration: skipped.": "Ya está en tu configuración: se omite.",
+    "No command: it only places a window.": "Sin comando: solo coloca una ventana.",
+    "\"%s\" is not installed on this computer: the entry is added turned off.": "«%s» no está instalado en este ordenador: la entrada se añade desactivada.",
+    "Add %d app(s)": "Añadir %d app(s)",
+    "Replace with %d app(s)": "Sustituir por %d app(s)",
+    "Import failed": "La importación ha fallado",
+    "Imported %d app(s). Check them and save (a backup of the file is kept).": "Importadas %d app(s). Revísalas y guarda (se guarda copia del fichero).",
+    "Importing…": "Importando…",
 }
 _lang = os.environ.get("SNAPBOOT_LANG") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en"
 LANG = "es" if _lang.lower().startswith("es") else "en"
@@ -1168,6 +1208,7 @@ if HAVE_GTK:
         def __init__(self, app):
             super().__init__(application=app, title="Snapboot")
             self.picker = None   # the "+ Add app" dialog while it is open
+            self.importer = None  # the Import… dialog while it is open
             w, h = 1520, 900
             if os.environ.get("SNAPBOOT_UI_SIZE"):
                 try:
@@ -1314,6 +1355,9 @@ if HAVE_GTK:
             bar.append(key_button("⚡ " + T("Apply"), "a", lambda: self.perform("apply")))
             bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
             bar.append(key_button(T("Save"), "Ctrl S", lambda: self.perform("save"), primary=True))
+            bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
+            bar.append(key_button(T("Export…"), "e", lambda: self.perform("export")))
+            bar.append(key_button(T("Import…"), "i", lambda: self.perform("import")))
             sp = Gtk.Box(hexpand=True)
             bar.append(sp)
             self.status_lbl = Gtk.Label(label="")
@@ -2417,6 +2461,299 @@ if HAVE_GTK:
                 self.picker = None
                 P["dlg"].force_close()
 
+        # -- Export… / Import…: a file to share with other people --
+        def do_export(self):
+            urls = [a.name for a in self.cfg.apps if a.get("url")]
+            web = [a.name for a in self.cfg.apps if re.search(r"[a-z]+://|www\.", a.get("command"))]
+            body = T("The file holds your apps and their commands, ready to share. Monitors go by model and place (left to right), without serial numbers; comments are left out.")
+            dlg = Adw.AlertDialog.new(T("Export the configuration?"), body)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.export_cb = None
+            if urls:
+                note = Gtk.Label(label=T("Saved URLs can be private (internal pages, documents, open sessions): %s", ", ".join(urls)), wrap=True, xalign=0)
+                note.add_css_class("snap-warn")
+                box.append(note)
+                self.export_cb = Gtk.CheckButton(label=T("Remove the URLs from the file"), active=True)
+                box.append(self.export_cb)
+            if web:
+                note = Gtk.Label(label=T("These commands hold a web address; check it is not private: %s", ", ".join(web)), wrap=True, xalign=0)
+                note.add_css_class("snap-muted")
+                box.append(note)
+            if box.get_first_child() is not None:
+                dlg.set_extra_child(box)
+            dlg.add_response("cancel", T("Cancel"))
+            dlg.add_response("export", T("Export…"))
+            dlg.set_response_appearance("export", Adw.ResponseAppearance.SUGGESTED)
+            dlg.set_default_response("export")
+            dlg.set_close_response("cancel")
+
+            def resp(d, r):
+                if r == "export":
+                    keep = self.export_cb is not None and not self.export_cb.get_active()
+                    GLib.idle_add(lambda: self.export_choose(keep) or False)
+            dlg.connect("response", resp)
+            self.remove_dlg = dlg
+            dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
+            dlg.present(self)
+
+        def export_choose(self, keep_urls):
+            auto = getattr(self, "auto_path", None)
+            if auto:
+                self.export_to(auto, keep_urls)
+                return
+            fd = Gtk.FileDialog(title=T("Export the configuration"), initial_name="snapboot-shared.conf")
+            fd.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def done(d, res):
+                try:
+                    f = d.save_finish(res)
+                except GLib.Error:
+                    return
+                if f is not None and f.get_path():
+                    self.export_to(f.get_path(), keep_urls)
+            fd.save(self, None, done)
+
+        def temp_config(self):
+            """The configuration as it is on screen (saved or not), in a file for snapboot."""
+            fd, tmp = tempfile.mkstemp(prefix="snapboot-ui-", suffix=".conf")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(self.cfg.dump())
+            return tmp
+
+        def export_to(self, path, keep_urls):
+            if os.path.abspath(path) == os.path.abspath(self.path):
+                self.toast(T("That is your own configuration file; choose another name."))
+                return
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                if rc != 0:
+                    self.toast(T("Export failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                self.toast((out.strip().splitlines() or [T("Done.")])[0])
+            self.run_async(T("Exporting…"), ["export", path] + (["--keep-urls"] if keep_urls else []), {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def do_import(self):
+            auto = getattr(self, "auto_path", None)
+            if auto:
+                self.import_plan(auto)
+                return
+            fd = Gtk.FileDialog(title=T("Import a configuration"))
+            fd.set_initial_folder(Gio.File.new_for_path(os.path.expanduser("~")))
+
+            def done(d, res):
+                try:
+                    f = d.open_finish(res)
+                except GLib.Error:
+                    return
+                if f is not None and f.get_path():
+                    self.import_plan(f.get_path())
+            fd.open(self, None, done)
+
+        def import_plan(self, path):
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                plan = None
+                if rc == 0:
+                    try:
+                        plan = json.loads(out)
+                    except ValueError:
+                        plan = None
+                if plan is None:
+                    msg = "\n".join(l.strip() for l in (err or out).strip().splitlines()[-12:])
+                    dlg = Adw.AlertDialog.new(T("This file cannot be imported"), msg or T("Failed"))
+                    dlg.add_response("close", T("Close"))
+                    self.remove_dlg = dlg
+                    dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
+                    dlg.present(self)
+                    return
+                self.open_importer(path, plan)
+            self.run_async(T("Reading %s…", os.path.basename(path)), ["import", path, "--merge", "--plan", "--json"], {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def open_importer(self, path, plan):
+            if getattr(self, "importer", None) is not None:
+                return
+            I = self.importer = {"path": path, "plan": plan, "mode": "merge", "dd": {}}
+            dlg = Adw.Dialog()
+            dlg.set_title(T("Import %s", os.path.basename(path)))
+            dlg.set_content_width(720)
+            dlg.set_content_height(680)
+            tv = Adw.ToolbarView()
+            tv.add_top_bar(Adw.HeaderBar())
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(box, "set_margin_" + m)(16)
+            local = plan.get("local") or []
+            if plan.get("monitors"):
+                box.append(section_label(T("MONITORS")))
+                hint = Gtk.Label(label=T("The file names its monitors by model and place. Choose which of your monitors takes each one."), wrap=True, xalign=0)
+                hint.add_css_class("snap-muted")
+                box.append(hint)
+                labels = [mon_label(m["description"]) for m in local]
+                labels = [l + " · " + m["name"] if labels.count(l) > 1 else l for l, m in zip(labels, local)]
+                for mp in plan["monitors"]:
+                    row = Gtk.Box(spacing=12)
+                    info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                    t1 = Gtk.Label(label="@%s  %s" % (mp["n"], mp["model"]), xalign=0, ellipsize=Pango.EllipsizeMode.END)
+                    info.append(t1)
+                    where = []
+                    if mp.get("order"):
+                        a, _, b = mp["order"].partition("/")
+                        where.append(T("%s of %s from the left", a, b))
+                    if mp.get("size"):
+                        where.append(mp["size"])
+                    note = {"position": T("guessed by place: check it"), "order": T("same model, by place"),
+                            "none": T("not on this computer: its apps go to the fallback monitor")}.get(mp["how"])
+                    sub = Gtk.Label(label=" · ".join(where + ([note] if note else [])), xalign=0, wrap=True)
+                    sub.add_css_class("snap-small")
+                    sub.add_css_class("snap-warn" if mp["how"] in ("position", "none") else "snap-muted")
+                    info.append(sub)
+                    row.append(info)
+                    dd = Gtk.DropDown.new_from_strings(labels + [T("Not connected here")])
+                    idx = next((i for i, m in enumerate(local) if m["description"] == mp.get("to")), len(local))
+                    dd.set_selected(idx)
+                    dd.set_valign(Gtk.Align.CENTER)
+                    I["dd"][mp["n"]] = dd
+                    row.append(dd)
+                    box.append(row)
+            box.append(section_label(T("HOW")))
+            modes = Gtk.Box(spacing=8)
+            I["modes"] = {}
+            for key, label in (("merge", T("Add to my apps")), ("replace", T("Replace my apps"))):
+                b = Gtk.ToggleButton(label=label)
+                b.add_css_class("snap-seg")
+                if key == "replace":
+                    b.set_group(I["modes"]["merge"])
+                b.set_active(key == "merge")
+                b.connect("toggled", lambda btn, k=key: btn.get_active() and self.importer_mode(k))
+                I["modes"][key] = b
+                modes.append(b)
+            box.append(modes)
+            I["modenote"] = Gtk.Label(xalign=0, wrap=True)
+            I["modenote"].add_css_class("snap-muted")
+            I["modenote"].add_css_class("snap-small")
+            box.append(I["modenote"])
+            box.append(section_label(T("COMMANDS THAT WILL RUN AT EVERY LOGIN")))
+            warn = Gtk.Label(label=T("Nothing runs now. Snapboot runs these commands every time you log in: read them before you add them. The file comes from someone else."), wrap=True, xalign=0)
+            warn.add_css_class("snap-warn")
+            box.append(warn)
+            I["list"] = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(I["list"])
+            if plan.get("ignored"):
+                ig = Gtk.Label(label=T("Not imported (this computer keeps its own): %s", ", ".join(plan["ignored"])), xalign=0, wrap=True)
+                ig.add_css_class("snap-muted")
+                ig.add_css_class("snap-small")
+                box.append(ig)
+            sc = Gtk.ScrolledWindow(vexpand=True)
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_child(box)
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            outer.append(sc)
+            foot = Gtk.Box(spacing=10, halign=Gtk.Align.END)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(foot, "set_margin_" + m)(12)
+            cancel = Gtk.Button(label=T("Cancel"))
+            cancel.connect("clicked", lambda *_: self.close_importer())
+            foot.append(cancel)
+            I["ok"] = Gtk.Button()
+            I["ok"].add_css_class("suggested-action")
+            I["ok"].connect("clicked", lambda *_: self.importer_accept())
+            foot.append(I["ok"])
+            outer.append(foot)
+            tv.set_content(outer)
+            dlg.set_child(tv)
+            dlg.connect("closed", lambda d: setattr(self, "importer", None))
+            I["dlg"] = dlg
+            self.importer_mode("merge")
+            dlg.present(self)
+
+        def importer_apps(self):
+            """The entries that will be added in the chosen mode (Replace takes them all)."""
+            I = self.importer
+            apps = I["plan"].get("apps") or []
+            if I["mode"] == "replace":
+                return [dict(a, skip=False, name=a["from"]) for a in apps]
+            return apps
+
+        def importer_mode(self, mode):
+            I = self.importer
+            I["mode"] = mode
+            I["modenote"].set_label(T("The entries of the file are added after yours; the ones you already have are skipped.") if mode == "merge"
+                                    else T("Your apps are replaced by the ones in the file, with its general settings. Your launcher stays."))
+            while I["list"].get_first_child() is not None:
+                I["list"].remove(I["list"].get_first_child())
+            apps = self.importer_apps()
+            for a in apps:
+                row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                head = Gtk.Label(label=a["name"] if a["name"] == a["from"] else "%s → %s" % (a["from"], a["name"]), xalign=0)
+                head.add_css_class("snap-name")
+                row.append(head)
+                if a.get("skip"):
+                    s = Gtk.Label(label=T("Already in your configuration: skipped."), xalign=0)
+                    s.add_css_class("snap-dim")
+                    row.append(s)
+                elif a.get("command"):
+                    c = Gtk.Label(label=a["command"] + ((" " + a["url"]) if a.get("url") else ""), xalign=0, wrap=True, selectable=True)
+                    c.set_wrap_mode(Pango.WrapMode.CHAR)
+                    c.add_css_class("snap-code")
+                    row.append(c)
+                else:
+                    s = Gtk.Label(label=T("No command: it only places a window."), xalign=0)
+                    s.add_css_class("snap-muted")
+                    row.append(s)
+                if a.get("missing") and not a.get("skip"):
+                    m = Gtk.Label(label=T("\"%s\" is not installed on this computer: the entry is added turned off.", a["missing"]), xalign=0, wrap=True)
+                    m.add_css_class("snap-err")
+                    row.append(m)
+                I["list"].append(row)
+            n = len([a for a in apps if not a.get("skip")])
+            I["ok"].set_label(T("Add %d app(s)", n) if mode == "merge" else T("Replace with %d app(s)", n))
+            I["ok"].set_sensitive(n > 0 or mode == "replace")
+
+        def importer_maps(self):
+            I = self.importer
+            local = I["plan"].get("local") or []
+            out = []
+            for n, dd in I["dd"].items():
+                i = dd.get_selected()
+                out += ["--map", "%s=%s" % (n, local[i]["description"] if i < len(local) else "-")]
+            return out
+
+        def importer_accept(self):
+            I = self.importer
+            if I is None:
+                return
+            path, mode = I["path"], I["mode"]
+            args = ["import", path, "--" + mode, "--yes", "--stdout"] + self.importer_maps()
+            self.close_importer()
+            tmp = self.temp_config()
+
+            def done(rc, out, err):
+                os.unlink(tmp)
+                if rc != 0:
+                    self.toast(T("Import failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                before = set(self.cfg.names()) if mode == "merge" else set()
+                self.cfg = Config(out)
+                self.refresh_canvas_monitors()
+                new = [a for a in self.cfg.apps if a.name not in before]
+                self.sel = new[0] if new else (self.cfg.apps[0] if self.cfg.apps else None)
+                self.trial = None
+                self.status_of = {}
+                self.rebuild_list()
+                self.refresh_all()
+                self.toast(T("Imported %d app(s). Check them and save (a backup of the file is kept).", len(new)))
+            self.run_async(T("Importing…"), args, {"SNAPBOOT_CONFIG": tmp}, done)
+
+        def close_importer(self):
+            I = getattr(self, "importer", None)
+            if I is not None:
+                self.importer = None
+                I["dlg"].force_close()
+
         def confirm_remove(self):
             a = self.sel
             if a is None:
@@ -2654,6 +2991,7 @@ if HAVE_GTK:
                 ("Ctrl + ← ↑ → ↓", T("Move a floating app by 5 %")), ("Alt + ↑ ↓", T("Move up / down in the order")),
                 (T("Space"), T("Enable / disable")), ("Enter", T("Open the detail")), ("n", T("Add an app")),
                 ("Del", T("Remove the app")), ("c  p  a", T("Capture / Try / Apply")), ("Ctrl S", T("Save")),
+                ("e  i", T("Export / Import a file to share")),
                 ("Tab", T("panel")), ("Esc", T("Close the detail or the trial")), ("?", T("Show this help")),
             ]
             w = max(len(k) for k, _ in rows)
@@ -2720,6 +3058,10 @@ if HAVE_GTK:
                 self.add_app()
             elif name == "remove":
                 self.confirm_remove()
+            elif name == "export":
+                self.do_export()
+            elif name == "import":
+                self.do_import()
             elif name == "duplicate":
                 self.duplicate()
             elif name == "close":
@@ -2732,7 +3074,7 @@ if HAVE_GTK:
             return self.handle_key(Gdk.keyval_name(keyval) or "", state)
 
         def handle_key(self, name, state):
-            if self.pages.get_visible_child_name() == "welcome" or self.picker is not None:
+            if self.pages.get_visible_child_name() == "welcome" or self.picker is not None or self.importer is not None:
                 return False
             ctl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             alt = bool(state & Gdk.ModifierType.ALT_MASK)
@@ -2805,6 +3147,10 @@ if HAVE_GTK:
                 self.do_try()
             elif name == "a":
                 self.do_apply()
+            elif name == "e":
+                self.do_export()
+            elif name == "i":
+                self.do_import()
             elif name in ("question", "slash") or (name == "question"):
                 self.show_help()
             elif name == "Tab" or name == "ISO_Left_Tab":
@@ -2912,6 +3258,31 @@ if HAVE_GTK:
                     fh.write(json.dumps({"tab": self.picker["stack"].get_visible_child_name(),
                                          "rows": [(r._item.get("name") if isinstance(r._item, dict) else r._item_text["name"]) for r in self.picker_visible(lb)],
                                          "selected": (sel._item.get("name") if isinstance(sel._item, dict) else sel._item_text["name"]) if sel else None}) + "\n")
+            elif op == "autopath":    # autopath FILE: Export… / Import… use FILE instead of asking
+                self.auto_path = args[0]
+            elif op == "exporturls":  # exporturls remove|keep: the checkbox of the export warning
+                self.export_cb.set_active(args[0] == "remove")
+            elif op == "importmap":   # importmap N INDEX|-: choose the monitor for @N (index among ours)
+                dd = self.importer["dd"][args[0]]
+                dd.set_selected(dd.get_model().get_n_items() - 1 if args[1] == "-" else int(args[1]))
+            elif op == "importmode":  # importmode merge|replace
+                self.importer["modes"][args[0]].set_active(True)
+            elif op == "importok":
+                self.importer_accept()
+            elif op == "importcancel":
+                self.close_importer()
+            elif op == "dialogshot":  # screenshot of the alert that is open (a window of its own here)
+                self.screenshot(args[0], self.remove_dlg.get_root())
+            elif op == "importshot":
+                self.screenshot(args[0], self.importer["dlg"].get_root())
+            elif op == "importdump":  # what the Import… dialog shows, as JSON lines
+                I = self.importer
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(None if I is None else {
+                        "mode": I["mode"], "ok": I["ok"].get_label(), "sensitive": I["ok"].get_sensitive(),
+                        "monitors": {n: dd.get_model().get_string(dd.get_selected()) for n, dd in I["dd"].items()},
+                        "maps": self.importer_maps(),
+                        "rows": [[w.get_label() for w in iter_children(r)] for r in iter_children(I["list"])]}) + "\n")
             elif op == "trialdump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     json.dump(self.trial, f)

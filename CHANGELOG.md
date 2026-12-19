@@ -22,6 +22,7 @@ the «Versions» section of the README.
 - Browser windows reopen with the address of their active tab (a «URL» field in the configurator).
 - A warning when the browser restores its last session and may open extra windows.
 - «+ Add app» opens a picker like the Omarchy launcher: search your installed apps (web apps and Flatpak included) or your open windows, and Snapboot fills in the command and the window class for you. «Custom…» still lets you write the command yourself.
+- Share your configuration as a file: `snapboot export` / `snapboot import` and «Export…» / «Import…» in the configurator. Monitors go by model and place, URLs are left out unless you keep them, and import checks the file, shows the commands it will add and runs nothing.
 
 ### Changed
 

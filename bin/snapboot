@@ -108,6 +108,39 @@ declare -A ES=(
   ["snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."]="snapboot-ui no está instalado (necesita python-gobject, gtk4 y libadwaita)."
   ["Unknown command: %s"]="Orden desconocida: %s"
   ["%d problem(s) in %s"]="%d problema(s) en %s"
+  ["Say where to save it: snapboot export FILE"]="Di dónde guardarla: snapboot export FICHERO"
+  ["That is your own configuration file; choose another name."]="Ese es tu propio fichero de configuración; elige otro nombre."
+  ["Cannot write %s"]="No se puede escribir %s"
+  ["Cannot read %s"]="No se puede leer %s"
+  ["Exported %d app(s) to %s\n"]="Exportadas %d aplicaciones a %s\n"
+  ["Monitors go by model and place, without serial numbers. Comments are left out.\n"]="Los monitores van por modelo y posición, sin número de serie. Los comentarios no se exportan.\n"
+  ["Kept the URL of: %s. Saved pages can be private: check them before you share the file.\n"]="Se mantiene la URL de: %s. Las páginas guardadas pueden ser privadas: revísalas antes de compartir el fichero.\n"
+  ["Left out the URL of: %s (saved pages can be private). Use --keep-urls to keep them.\n"]="Se ha quitado la URL de: %s (las páginas guardadas pueden ser privadas). Usa --keep-urls para mantenerlas.\n"
+  ["These commands hold a web address; check it is not private: %s\n"]="Estos comandos llevan una dirección web; comprueba que no sea privada: %s\n"
+  ["These commands were copied from a running process and may hold a token or a password: %s\n"]="Estos comandos se copiaron de un proceso en marcha y pueden llevar un token o una contraseña: %s\n"
+  ["Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n"]="El monitor «%s» no está conectado: se escribe tal como está en tu fichero; comprueba que no lleve el número de serie.\n"
+  ["--map needs N=MONITOR (or N=- to leave it unconnected)"]="--map necesita N=MONITOR (o N=- para dejarlo sin conectar)"
+  ["%s is not a valid Snapboot file; nothing was changed:"]="%s no es un fichero válido de Snapboot; no se ha cambiado nada:"
+  ["The file has no [monitor %s]"]="El fichero no tiene [monitor %s]"
+  ["No connected monitor matches \"%s\""]="Ningún monitor conectado coincide con «%s»"
+  ["Add them? [y/N] "]="¿Añadirlos? [s/N] "
+  ["Nothing was changed.\n"]="No se ha cambiado nada.\n"
+  ["Nothing was changed: read the commands above and run it again with --yes to add them."]="No se ha cambiado nada: lee los comandos de arriba y vuelve a ejecutarlo con --yes para añadirlos."
+  ["Entries whose program is not installed stay off until you install it.\n"]="Las entradas cuyo programa no está instalado quedan desactivadas hasta que lo instales.\n"
+  ["Nothing new to import; nothing was changed.\n"]="No hay nada nuevo que importar; no se ha cambiado nada.\n"
+  ["Import %s (added to your apps)\n"]="Importar %s (se añade a tus apps)\n"
+  ["Import %s (it replaces your apps)\n"]="Importar %s (sustituye a tus apps)\n"
+  ["Monitors:\n"]="Monitores:\n"
+  ["not connected here: kept as \"%s\"; its apps go to the fallback monitor"]="no está conectado aquí: se queda como «%s»; sus apps van al monitor de reserva"
+  ["(by place, check it; choose another with --map %s=MONITOR)"]="(por posición, revísalo; elige otro con --map %s=MONITOR)"
+  ["(same model, by place)"]="(mismo modelo, por posición)"
+  ["not connected here"]="no conectado aquí"
+  ["These commands will be added. Snapboot runs them at every login; nothing runs now:\n"]="Se añadirán estos comandos. Snapboot los ejecuta en cada inicio de sesión; ahora no se ejecuta nada:\n"
+  ["\"%s\" is not installed here: the entry is added turned off"]="«%s» no está instalado aquí: la entrada se añade desactivada"
+  ["No commands will be added (the entries only place windows).\n"]="No se añade ningún comando (las entradas solo colocan ventanas).\n"
+  ["Already in your configuration (skipped): %s\n"]="Ya estaban en tu configuración (se omiten): %s\n"
+  ["Renamed (the name was taken): %s\n"]="Renombradas (el nombre ya existía): %s\n"
+  ["Not imported (this computer keeps its own): %s\n"]="No se importa (este ordenador conserva el suyo): %s\n"
 )
 t() { local f=$1; shift; [[ $L == es && -n ${ES[$f]:-} ]] && f=${ES[$f]}; # shellcheck disable=SC2059
   printf "$f" "$@"; }
@@ -810,6 +843,312 @@ cmd_import() {
   printf '%s\n' "$text" >"$out"; t "Imported %d app(s) into %s\n" "$n" "$out"
 }
 
+# ------------------------------------------------------------ export / import ---
+# A file to share is a snapboot.conf with a version header. Monitors are not named by
+# their description (it can hold the serial number and only fits this computer): each
+# one is a [monitor N] section with the model without the serial, its place left to
+# right and its size, and the apps point to it with "monitor = @N". Comments are left
+# out (they can hold window titles). Importing never runs anything.
+EXPORT_FORMAT=1
+EXPORT_APP_KEYS='["command","url","class","title","monitor","desktop","mode","geometry","single","place","timeout","enabled"]'
+EXPORT_SETTINGS='["startup_delay","timeout","fallback","restore_focus"]'
+
+# [app NAME] entries whose command was copied from a running process (it may hold a token).
+conf_process_commands() {
+  awk '/^[ \t]*\[app /{n=$0; sub(/^[ \t]*\[app[ \t]+/,"",n); sub(/[ \t]*\].*$/,"",n); next}
+       /^[ \t]*\[/{n=""} n!="" && /^[ \t]*#.*running process/{print n}' "$1" | sort -u
+}
+
+cmd_export() {
+  local out="" keep=0
+  while [[ $# -gt 0 ]]; do case $1 in
+    --keep-urls) keep=1 ;; -) out=- ;; -*) die "Unknown command: %s" "$1" ;; *) out=$1 ;; esac; shift; done
+  [[ -n $out ]] || die "Say where to save it: snapboot export FILE"
+  load_conf
+  if [[ $out != - && -e $out && $(readlink -f "$out") == $(readlink -f "$CONF") ]]; then die "That is your own configuration file; choose another name."; fi
+  local mons='[]' v m refs='[]' text urls web proc loose msg
+  if wm_env_soft 2>/dev/null; then mons=$(monitors_json); fi
+  [[ $(jq -r 'type' <<<"$mons" 2>/dev/null) == array ]] || mons='[]'
+  while IFS= read -r v; do
+    m=$(mon_by_desc "$mons" "$v")
+    refs=$(jq -c --arg v "$v" --argjson m "${m:-null}" '. + [{value: $v, mon: $m}]' <<<"$refs")
+  done < <(jq -r '[.apps[].monitor // empty] + [.settings.fallback // empty] | map(select(. != "")) | unique[]' <<<"$CJ")
+  text=$(jq -r -n --argjson cj "$CJ" --argjson refs "$refs" --argjson mons "$mons" --argjson keep "$keep" \
+       --argjson akeys "$EXPORT_APP_KEYS" --argjson skeys "$EXPORT_SETTINGS" --arg fmt "$EXPORT_FORMAT" '
+    def model($m): ($m.description // "") as $d | ($m.serial // "") as $s
+      | if $s != "" and ($d|endswith($s)) then ($d[0:(($d|length) - ($s|length))] | sub("[ \t]+$"; "")) else $d end;
+    ($mons | sort_by(.x, .y)) as $sm | ($sm | map(.name)) as $order
+    | ( [ $sm[] | . as $m | select(any($refs[]; .mon != null and .mon.name == $m.name))
+          | {id: ("port:" + .name), model: model(.), order: "\(($order | index($m.name)) + 1)/\($order | length)", size: "\(.width)x\(.height)"} ]
+      + [ $refs[] | select(.mon == null) | {id: ("text:" + .value), model: .value, order: "", size: ""} ] ) as $list
+    | ($list | to_entries | map(.value + {n: (.key + 1)})) as $mt
+    | (reduce $refs[] as $r ({}; .[$r.value] = ("@" + ([ $mt[] | select(.id == (if $r.mon then "port:" + $r.mon.name else "text:" + $r.value end)) | .n ][0] | tostring)))) as $ref
+    | "# snapboot export \($fmt)",
+      "# A Snapboot configuration to share. Import it with:  snapboot import FILE",
+      "# Monitors go by model and place (left to right), without serial numbers.",
+      "",
+      ( $mt[] | "[monitor \(.n)]", "model = \(.model)", (if .order != "" then "order = \(.order)" else empty end),
+                (if .size != "" then "size = \(.size)" else empty end), "" ),
+      "[settings]",
+      ( $skeys[] as $k | ($cj.settings[$k] // empty) as $v | select($v != "")
+        | "\($k) = \(if $k == "fallback" then $ref[$v] else $v end)" ),
+      "",
+      ( $cj.apps[] | . as $a | "[app \(._name)]",
+        ( $akeys[] as $k | ($a[$k] // empty) as $v | select($v != "" and ($k != "url" or $keep == 1))
+          | "\($k) = \(if $k == "monitor" then $ref[$v] else $v end)" ), "" )') || die "Failed: %s" "export"
+  if [[ $out == - ]]; then printf '%s\n' "$text"
+  else
+    printf '%s\n' "$text" >"$out.tmp.$$" && mv -f "$out.tmp.$$" "$out" || { rm -f "$out.tmp.$$"; die "Cannot write %s" "$out"; }
+  fi
+  urls=$(jq -r '.apps[] | select((.url // "") != "") | ._name' <<<"$CJ")
+  web=$(jq -r '.apps[] | select((.command // "") | test("[a-z]+://|www\\.")) | ._name' <<<"$CJ")
+  proc=$(conf_process_commands "$CONF")
+  loose=$(jq -r --argjson refs "$refs" '$refs[] | select(.mon == null) | .value' <<<'null')
+  {
+    [[ $out != - ]] && t "Exported %d app(s) to %s\n" "$(jq '.apps|length' <<<"$CJ")" "$out"
+    t "Monitors go by model and place, without serial numbers. Comments are left out.\n"
+    if [[ -n $urls ]]; then
+      if [[ $keep == 1 ]]; then t "Kept the URL of: %s. Saved pages can be private: check them before you share the file.\n" "$(paste -sd, <<<"$urls" | sed 's/,/, /g')"
+      else t "Left out the URL of: %s (saved pages can be private). Use --keep-urls to keep them.\n" "$(paste -sd, <<<"$urls" | sed 's/,/, /g')"; fi
+    fi
+    [[ -n $web ]] && t "These commands hold a web address; check it is not private: %s\n" "$(paste -sd, <<<"$web" | sed 's/,/, /g')"
+    [[ -n $proc ]] && t "These commands were copied from a running process and may hold a token or a password: %s\n" "$(paste -sd, <<<"$proc" | sed 's/,/, /g')"
+    while IFS= read -r v; do [[ -n $v ]] && t "Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n" "$v"; done <<<"$loose"
+  } >&$([[ $out == - ]] && echo 2 || echo 1)
+}
+
+# The program a command starts: its first word, after VAR=value words and "env".
+cmd_program() {
+  local w; local -a ws; read -ra ws <<<"$1"
+  for w in "${ws[@]}"; do
+    [[ $w =~ ^[A-Za-z_][A-Za-z0-9_]*= || $w == env ]] && continue
+    w=${w#\"}; w=${w%\"}; w=${w#\'}; w=${w%\'}; printf '%s' "$w"; return 0
+  done
+}
+program_missing() {  # command → the program when it is not on this computer, else nothing
+  local p; p=$(cmd_program "$1"); [[ -z $p ]] && return 0
+  # The login shell expands ~, $HOME and ${HOME}; do the same here, as plain text (no eval).
+  case $p in
+    '~' | '~/'*) p=$HOME${p#\~} ;;
+    '$HOME' | '$HOME/'*) p=$HOME${p#\$HOME} ;;
+    '${HOME}' | '${HOME}/'*) p=$HOME${p#\$\{HOME\}} ;;
+  esac
+  if [[ $p == */* ]]; then [[ -x $p ]] || printf '%s' "$p"
+  else command -v -- "$p" >/dev/null 2>&1 || printf '%s' "$p"; fi
+}
+
+# Is FILE a shared configuration (or meant to be one)? The old escritorios.conf has none
+# of these lines.
+is_share_file() { head -c 65536 "$1" 2>/dev/null | grep -qE '^(# snapboot export|[ \t]*\[(app|settings|monitor)[] \t])'; }
+
+# Problems that make a shared file unusable, one per line (empty = fine).
+share_problems() {
+  local f=$1 j first ver app name pr
+  [[ $(stat -c %s "$f" 2>/dev/null || echo 0) -le 1048576 ]] || { echo "the file is larger than 1 MB"; return; }
+  iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "the file is not UTF-8 text"; return; }
+  local raw
+  raw=$(LC_ALL=C grep -naP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: control characters/'
+        LC_ALL=C grep -naP '\xE2\x80[\x8B-\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA9]|\xEF\xBB\xBF' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: invisible or right-to-left characters (they can hide part of a command)/')
+  [[ -n $raw ]] && { printf '%s\n' "$raw"; return; }
+  first=$(head -1 "$f" | tr -d '\r')
+  if [[ $first =~ ^#\ snapboot\ export\ ([0-9]+)$ ]]; then ver=${BASH_REMATCH[1]}
+    [[ $ver -gt $EXPORT_FORMAT ]] && { echo "it was made by a newer Snapboot (format $ver); update Snapboot to import it"; return; }
+  else echo "line 1: it does not start with \"# snapboot export $EXPORT_FORMAT\" (is it a file made with snapboot export?)"; return; fi
+  j=$(conf_json "$f") || { echo "the file cannot be read"; return; }
+  jq -r --argjson akeys "$EXPORT_APP_KEYS" '
+    def known: ["startup_delay","timeout","fallback","restore_focus","launcher","backend"];
+    def mons: [.bad[] | select(._sec == "monitor")];
+    def isnum: test("^[0-9]+(\\.[0-9]+)?$");
+    (mons | map(._name)) as $mn
+    | ( .bad[] | select(._sec != "monitor" or ._bad != null)
+        | "line \(._line): not understood: \(._bad // ("[" + ._sec + (if ._name != "" then " " + ._name else "" end) + "]"))" ),
+      ( mons[] | ._name as $n | ._line as $l
+        | ( if ($n|test("^[1-9][0-9]{0,2}$")|not) then "line \($l): [monitor \($n)] must be a number" else empty end ),
+          ( if ($mn | map(select(. == $n)) | length) > 1 then "line \($l): [monitor \($n)] appears twice" else empty end ),
+          ( if (.model // "") == "" then "line \($l): [monitor \($n)] needs a model" else empty end ),
+          ( if (.order // "") != "" and ((.order|test("^[1-9][0-9]*/[1-9][0-9]*$"))|not) then "line \($l): order must be like 2/3" else empty end ),
+          ( if (.size // "") != "" and ((.size|test("^[0-9]+x[0-9]+$"))|not) then "line \($l): size must be like 1920x1080" else empty end ),
+          ( keys[] | select(startswith("_")|not) | select(IN("model","order","size")|not) | "line \($l): [monitor \($n)] has an unknown key: \(.)" ) ),
+      ( .settings._bad // empty | "[settings]: not understood: \(.)" ),
+      ( .apps[] | select(._bad != null) | "line \(._line): [app \(._name)] has a line not understood: \(._bad)" ),
+      ( .settings | to_entries[] | select(.key|startswith("_")|not)
+        | if (.key | IN(known[]) | not) then "[settings]: unknown key: \(.key)"
+          elif (.key | IN("startup_delay","timeout")) and ((.value|isnum)|not) then "[settings]: \(.key) must be a number"
+          elif .key == "restore_focus" and (.value|IN("yes","no")|not) then "[settings]: restore_focus must be yes or no"
+          elif .key == "fallback" and .value != "" and ((.value|ltrimstr("@")) as $r | (.value|startswith("@")) and ($mn|index($r)) != null | not) then "[settings]: fallback must be @N, one of the [monitor N] sections"
+          else empty end ),
+      ( [.apps[]._name] as $names | .apps[] | ._name as $n | ._line as $l
+        | ( if ($n|test("^[^][#=]{1,64}$")|not) then "line \($l): the app name is empty or has [ ] # =" else empty end ),
+          ( if ($names | map(select(. == $n)) | length) > 1 then "line \($l): [app \($n)] appears twice" else empty end ),
+          ( keys[] | select(startswith("_")|not) | select(IN($akeys[])|not) | "[app \($n)]: unknown key: \(.)" ),
+          ( if (.monitor // "") != "" and ((.monitor|ltrimstr("@")) as $r | (.monitor|startswith("@")) and ($mn|index($r)) != null | not) then "[app \($n)]: monitor must be @N, one of the [monitor N] sections" else empty end ),
+          ( if (.timeout // "") != "" and ((.timeout|isnum)|not) then "[app \($n)]: timeout must be a number" else empty end ) ),
+      ( if (.apps|length) == 0 then "the file has no [app NAME] entries" elif (.apps|length) > 500 then "the file has more than 500 apps" else empty end )' <<<"$j"
+  while IFS= read -r app; do
+    name=$(jq -r '._name' <<<"$app")
+    while IFS= read -r pr; do [[ -n $pr ]] && echo "[app $name]: $pr"; done < <(app_problems "$app")
+  done < <(jq -c '.apps[]' <<<"$j")
+}
+
+# Which monitor of this computer takes each [monitor N] of the file. maps = {"N": "description" | "-"}.
+# how: map (chosen), model (the only one of that model), order (same model, by place),
+# position (other model, by place: check it), none (not connected here).
+share_monitor_plan() {  # file_monitors local_monitors maps
+  jq -c -n --argjson fm "$1" --argjson lm "$2" --argjson maps "$3" '
+    def low: ascii_downcase;
+    def ord: ((.order // "") | split("/")[0] | tonumber? // 999);
+    ($lm | sort_by(.x, .y)) as $L | ($fm | sort_by(ord, (.n|tonumber))) as $F
+    | {res: {}, taken: []}
+    | reduce $F[] as $f (.; ($maps[$f.n] // null) as $w
+        | if $w == null then .
+          elif $w == "-" then .res[$f.n] = {to: "", how: "map"}
+          else ([$L[] | select(.description == $w)][0]) as $m
+            | if $m then .res[$f.n] = {to: $m.description, how: "map"} | .taken += [$m.name] else . end end)
+    | . as $s0
+    | reduce ([$F[] | select($s0.res[.n] == null)] | group_by(.model|low))[] as $g (.;
+        . as $st | [$L[] | select((.description|low|contains($g[0].model|low)) and ((.name as $x | $st.taken | index($x)) == null))] as $c
+        | reduce range(0; [($g|length), ($c|length)] | min) as $i (.;
+            .res[$g[$i].n] = {to: $c[$i].description, how: (if ($g|length) == 1 and ($c|length) == 1 then "model" else "order" end)}
+            | .taken += [$c[$i].name]))
+    | . as $s1
+    | [$F[] | select($s1.res[.n] == null)] as $rf | [$L[] | select((.name as $x | $s1.taken | index($x)) == null)] as $rl
+    | (if ($rf|length) > 0 and ($rf|length) == ($rl|length)
+       then reduce range(0; $rf|length) as $i (.; .res[$rf[$i].n] = {to: $rl[$i].description, how: "position"})
+       else . end)
+    | . as $s2 | [$F[] | . + ($s2.res[.n] // {to: "", how: "none"})] | sort_by(.n|tonumber)'
+}
+
+cmd_share_import() {
+  local src="" mode="" yes=0 stdout=0 plan=0 json=0 a k v
+  local maps='{}'
+  while [[ $# -gt 0 ]]; do case $1 in
+    --merge) mode=merge ;; --replace) mode=replace ;; --yes|-y) yes=1 ;; --stdout) stdout=1 ;; --plan) plan=1 ;; --json) json=1 ;;
+    --map) [[ ${2:-} =~ ^([0-9]+)=(.+)$ ]] || die "--map needs N=MONITOR (or N=- to leave it unconnected)"
+           maps=$(jq -c --arg k "${BASH_REMATCH[1]}" --arg v "${BASH_REMATCH[2]}" '.[$k] = $v' <<<"$maps"); shift ;;
+    -*) die "Unknown command: %s" "$1" ;; *) src=$1 ;; esac; shift; done
+  mode=${mode:-merge}
+  [[ -r $src && -f $src ]] || die "Cannot read %s" "$src"
+  [[ -e $CONF && $(readlink -f "$src") == $(readlink -f "$CONF") ]] && die "That is your own configuration file; choose another name."
+  local probs; probs=$(share_problems "$src")
+  if [[ -n $probs ]]; then
+    printf 'snapboot: %s\n' "$(t "%s is not a valid Snapboot file; nothing was changed:" "$src")" >&2
+    printf '%s\n' "$probs" | sed 's/^/  /' >&2; exit 1
+  fi
+  local J; J=$(conf_json "$src")
+  local fm; fm=$(jq -c '[.bad[] | select(._sec == "monitor") | {n: ._name, model, order: (.order // ""), size: (.size // "")}]' <<<"$J")
+  local mons='[]'; if wm_env_soft 2>/dev/null; then mons=$(monitors_json); fi
+  [[ $(jq -r 'type' <<<"$mons" 2>/dev/null) == array ]] || mons='[]'
+  # --map: the monitor of this computer by any part of its description.
+  for k in $(jq -r 'keys[]' <<<"$maps"); do
+    v=$(jq -r --arg k "$k" '.[$k]' <<<"$maps")
+    jq -e --arg k "$k" 'any(.[]; .n == $k)' <<<"$fm" >/dev/null || die "The file has no [monitor %s]" "$k"
+    [[ $v == - ]] && continue
+    a=$(mon_by_desc "$mons" "$v"); [[ -n $a ]] || die "No connected monitor matches \"%s\"" "$v"
+    maps=$(jq -c --arg k "$k" --arg v "$(jq -r '.description' <<<"$a")" '.[$k] = $v' <<<"$maps")
+  done
+  local mplan; mplan=$(share_monitor_plan "$fm" "$mons" "$maps")
+  local cur='{"settings":{},"apps":[],"bad":[]}'
+  if [[ -r $CONF ]]; then cur=$(conf_json) || cur='{"settings":{},"apps":[],"bad":[]}'; fi
+  # Programs that are not on this computer (looked up, never run).
+  local missing='{}' name c p
+  while IFS=$'\x1f' read -r name c; do
+    [[ -z $c ]] && continue
+    p=$(program_missing "$c"); [[ -n $p ]] && missing=$(jq -c --arg n "$name" --arg p "$p" '.[$n] = $p' <<<"$missing")
+  done < <(jq -r '.apps[] | [._name, (.command // "")] | join("\u001f")' <<<"$J")
+  local P; P=$(jq -c -n --argjson j "$J" --argjson cur "$cur" --argjson mp "$mplan" --argjson miss "$missing" --arg mode "$mode" \
+       --arg file "$src" --argjson lm "$mons" '
+    def slugn: ascii_downcase | gsub("[^a-z0-9._-]+"; "-") | gsub("^-+|-+$"; "") | if . == "" then "app" else . end;
+    def same($a; $b): ([$a.command, $a.url, $a.class, $a.title] | map(. // "")) == ([$b.command, $b.url, $b.class, $b.title] | map(. // ""));
+    (reduce $mp[] as $m ({}; .["@" + $m.n] = (if $m.to != "" then $m.to else $m.model end))) as $to
+    | (if $mode == "merge" then $cur.apps else [] end) as $keep
+    | reduce $j.apps[] as $a ({names: [$keep[]._name], apps: []};
+        ($a._name) as $n
+        | if $mode == "merge" and any($keep[]; same(.; $a)) then .apps += [{name: $n, from: $n, skip: true, command: ($a.command // ""), url: ($a.url // ""), missing: ($miss[$n] // "")}]
+          else (if (.names | index($n)) == null then $n
+                else ($n | slugn) as $b | first(range(2; 1000) | "\($b)-\(.)" as $c | select(.names as $x | ($x | index($c)) == null) | $c) end) as $nn
+            | .names += [$nn]
+            | .apps += [{name: $nn, from: $n, skip: false, command: ($a.command // ""), url: ($a.url // ""),
+                         monitor: (if ($a.monitor // "") != "" then $to[$a.monitor] else "" end),
+                         missing: ($miss[$n] // ""),
+                         fields: [ $a | to_entries[] | select(.key|startswith("_")|not)
+                                   | {key, value: (if .key == "monitor" and .value != "" then $to[.value] else .value end)} ]}]
+          end)
+    | {format: 1, file: $file, mode: $mode, monitors: $mp,
+       local: [$lm | sort_by(.x, .y)[] | {name, description}],
+       apps: .apps,
+       settings: ($j.settings | with_entries(select((.key|startswith("_")|not) and (.key|IN("launcher","backend")|not)))
+                  | if (.fallback // "") != "" then .fallback = $to[.fallback] else . end),
+       ignored: [$j.settings | keys[] | select(IN("launcher","backend"))]}')
+  if [[ $plan == 1 && $json == 1 ]]; then printf '%s\n' "$P"; return 0; fi
+  # What the user has to see before anything is saved.
+  local report; report=$(share_report "$P")
+  if [[ $plan == 1 ]]; then printf '%s\n' "$report"; return 0; fi
+  local n_add n_cmd; n_add=$(jq '[.apps[] | select(.skip|not)] | length' <<<"$P"); n_cmd=$(jq '[.apps[] | select((.skip|not) and .command != "")] | length' <<<"$P")
+  local blocks; blocks=$(jq -r '.apps[] | select(.skip|not) | "[app \(.name)]",
+      (if .missing != "" then "# WARNING: \"\(.missing)\" is not installed on this computer; this entry stays off (enabled = no) until it is." else empty end),
+      ( .fields[] | select(.key != "enabled" or .value != "") | select(.key != "enabled") | "\(.key) = \(.value)" ),
+      (if .missing != "" then "enabled = no" else (.fields[] | select(.key == "enabled") | "enabled = \(.value)") end), ""' <<<"$P")
+  if [[ $n_add -eq 0 && $mode == merge && -s $CONF ]]; then
+    [[ $stdout == 1 ]] && { printf '%s\n' "$report" >&2; cat "$CONF"; return 0; }
+    printf '%s\n' "$report"; t "Nothing new to import; nothing was changed.\n"; return 0
+  fi
+  local text
+  if [[ $mode == merge && -s $CONF ]]; then
+    text=$(cat "$CONF"); text=${text%$'\n'}
+    [[ $n_add -gt 0 ]] && text+=$'\n\n'"# Imported from $(basename "$src") on $(date '+%F %T')"$'\n'"${blocks%$'\n'}"
+  else
+    local CJ=$cur
+    text="# Snapboot configuration, imported from $(basename "$src") on $(date '+%F %T')."$'\n'
+    text+="# \"snapboot example\" shows every option."$'\n\n'"[settings]"$'\n'
+    text+=$(jq -r '.settings | to_entries[] | "\(.key) = \(.value)"' <<<"$P")$'\n'
+    text+="backend = $(setting backend auto)"$'\n'"launcher = $(setting launcher "uwsm-app --")"$'\n\n'"${blocks%$'\n'}"
+  fi
+  if [[ $stdout == 1 ]]; then printf '%s\n' "$report" >&2; printf '%s\n' "$text"; return 0; fi
+  printf '%s\n' "$report"
+  if [[ $n_cmd -gt 0 && $yes != 1 ]]; then
+    if [[ -t 0 ]]; then
+      local ans; read -r -p "$(t "Add them? [y/N] ")" ans || ans=""
+      [[ $ans =~ ^[yYsS] ]] || { t "Nothing was changed.\n"; return 1; }
+    else die "Nothing was changed: read the commands above and run it again with --yes to add them."; fi
+  fi
+  mkdir -p "$(dirname "$CONF")"; backup_file "$CONF"
+  printf '%s\n' "$text" >"$CONF.tmp.$$" && mv -f "$CONF.tmp.$$" "$CONF" || { rm -f "$CONF.tmp.$$"; die "Cannot write %s" "$CONF"; }
+  t "Imported %d app(s) into %s\n" "$n_add" "$CONF"
+  [[ -n $(jq -r '.apps[] | select(.missing != "" and (.skip|not)) | .name' <<<"$P") ]] && t "Entries whose program is not installed stay off until you install it.\n"
+  return 0
+}
+
+# The plan in words: monitors, the commands that will be added, what is skipped.
+share_report() {
+  local P=$1 l
+  if [[ $(jq -r '.mode' <<<"$P") == merge ]]; then t "Import %s (added to your apps)\n" "$(jq -r '.file' <<<"$P")"
+  else t "Import %s (it replaces your apps)\n" "$(jq -r '.file' <<<"$P")"; fi
+  jq -e '.monitors | length > 0' <<<"$P" >/dev/null && t "Monitors:\n"
+  while IFS=$'\x1f' read -r n model order to how; do
+    l="  @$n $model${order:+ ($order)} → "
+    case $how in
+      none) l+=$(t "not connected here: kept as \"%s\"; its apps go to the fallback monitor" "$model") ;;
+      position) l+="$to  $(t "(by place, check it; choose another with --map %s=MONITOR)" "$n")" ;;
+      order) l+="$to  $(t "(same model, by place)")" ;;
+      map) l+="${to:-$(t "not connected here")}" ;;
+      *) l+="$to" ;;
+    esac
+    printf '%s\n' "$l"
+  done < <(jq -r '.monitors[] | [.n, .model, .order, .to, .how] | join("\u001f")' <<<"$P")
+  if jq -e '[.apps[] | select((.skip|not) and .command != "")] | length > 0' <<<"$P" >/dev/null; then
+    t "These commands will be added. Snapboot runs them at every login; nothing runs now:\n"
+    jq -r '.apps[] | select((.skip|not) and .command != "") | [.name, .command, .url, .missing] | join("\u001f")' <<<"$P" |
+    while IFS=$'\x1f' read -r n c u m; do
+      printf '  %s %s: %s%s\n' "$([[ -n $m ]] && echo '!' || echo '-')" "$n" "$c" "${u:+ $u}"
+      [[ -n $m ]] && printf '      %s\n' "$(t "\"%s\" is not installed here: the entry is added turned off" "$m")"
+    done
+  else t "No commands will be added (the entries only place windows).\n"; fi
+  l=$(jq -r '[.apps[] | select(.skip) | .from] | join(", ")' <<<"$P"); [[ -n $l ]] && t "Already in your configuration (skipped): %s\n" "$l"
+  l=$(jq -r '[.apps[] | select((.skip|not) and .name != .from) | "\(.from) → \(.name)"] | join(", ")' <<<"$P"); [[ -n $l ]] && t "Renamed (the name was taken): %s\n" "$l"
+  l=$(jq -r '.ignored | join(", ")' <<<"$P"); [[ -n $l ]] && t "Not imported (this computer keeps its own): %s\n" "$l"
+  return 0
+}
+
 # -------------------------------------------------------------------- apply ---
 declare -A CLAIMED=()
 
@@ -1226,7 +1565,14 @@ snapboot $VERSION - open your apps at login and place each window.
                                   add the focused window to the configuration
   snapboot remove NAME            remove an entry
   snapboot list                   show the entries
-  snapboot import [FILE] [--stdout]
+  snapboot export FILE [--keep-urls]
+                                  save the configuration in a file to share (- = print it);
+                                  monitors go by model and place, URLs are left out unless --keep-urls
+  snapboot import FILE [--merge|--replace] [--map N=MONITOR] [--plan [--json]] [--yes] [--stdout]
+                                  add the apps of a shared file (--merge, the default) or take its
+                                  apps instead of yours (--replace); shows the commands first and
+                                  asks; runs nothing. --map 2=Example: monitor @2 of the file is the local "Example…" one
+  snapboot import [ESCRITORIOS-FILE] [--stdout]
                                   convert Omarchy's escritorios.conf
   snapboot menu [--gui]           interactive menu (gum); --gui: no terminal, for a bar icon or key
   snapboot ui [--or-menu]         visual configurator (separate program, GTK 4);
@@ -1254,7 +1600,9 @@ main() {
     monitors) wm_env; monitors_json ;;
     ui) cmd_ui "$@" ;;
     status) cmd_status "$@" ;;
-    import) cmd_import "$@" ;;
+    import) a=""; for x in "$@"; do case $x in --merge|--replace|--map|--yes|-y|--plan|--json) a=1 ;; -*) ;; *) [[ -r $x ]] && is_share_file "$x" && a=1 ;; esac; done
+            if [[ -n $a ]]; then cmd_share_import "$@"; else cmd_import "$@"; fi ;;
+    export) cmd_export "$@" ;;
     menu) cmd_menu "$@" ;;
     init) cmd_init ;;
     example) example_conf ;;

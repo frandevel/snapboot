@@ -15,22 +15,22 @@ has() { grep -qF -- "$2" <<<"$1"; }
 hasnt() { ! grep -qF -- "$2" <<<"$1"; }
 resumen() { echo; echo "Result: $OK passed, $FAIL failed"; [[ $FAIL -eq 0 ]]; }
 
-# monitor NAME DESC ID X Y W H SCALE WS
-monitor() { jq -n --arg n "$1" --arg d "$2" --argjson id "$3" --argjson x "$4" --argjson y "$5" --argjson w "$6" --argjson h "$7" --argjson s "$8" --argjson ws "$9" \
-  '{id:$id,name:$n,description:$d,x:$x,y:$y,width:$w,height:$h,scale:$s,transform:0,reserved:[0,30,0,0],activeWorkspace:{id:$ws,name:($ws|tostring)},focused:($id==0)}'; }
+# monitor NAME DESC ID X Y W H SCALE WS [SERIAL]
+monitor() { jq -n --arg n "$1" --arg d "$2" --argjson id "$3" --argjson x "$4" --argjson y "$5" --argjson w "$6" --argjson h "$7" --argjson s "$8" --argjson ws "$9" --arg sr "${10:-}" \
+  '{id:$id,name:$n,description:$d,serial:$sr,x:$x,y:$y,width:$w,height:$h,scale:$s,transform:0,reserved:[0,30,0,0],activeWorkspace:{id:$ws,name:($ws|tostring)},focused:($id==0)}'; }
 # client ADDR CLASS TITLE WS MONITOR X Y W H FLOATING FULLSCREEN PID
 client() { jq -n --arg a "$1" --arg c "$2" --arg t "$3" --argjson ws "$4" --argjson m "$5" --argjson x "$6" --argjson y "$7" --argjson w "$8" --argjson h "$9" \
   --argjson fl "${10}" --argjson fs "${11}" --argjson p "${12}" \
   '{address:$a,class:$c,initialClass:$c,title:$t,at:[$x,$y],size:[$w,$h],floating:$fl,fullscreen:$fs,fullscreenClient:0,workspace:{id:$ws,name:($ws|tostring)},monitor:$m,pid:$p,mapped:true,hidden:false,focusHistoryID:0}'; }
 arr() { jq -s '.'; }
 
-EXTMON="Example Corp. Example Monitor 27 0000001"; LG1="LG Electronics LG HDR 4K 0x0005C886"; LG2="LG Electronics LG HDR 4K 0x0004EA11"; LG3="LG Electronics LG HDR 4K 0x0005F0F5"
+EXTMON="Example Corp. Example Monitor 27 0000001"; LG1="LG Electronics LG HDR 4K 0x00000011"; LG2="LG Electronics LG HDR 4K 0x00000012"; LG3="LG Electronics LG HDR 4K 0x00000013"
 EXT_MON="Example Corp. Example Monitor 27 0000002"; LAP_PANEL="Example Corp. Laptop Panel"
 
-# Aurora: 4 monitors, per-monitor blocks 0-3.
-aurora() {
-  { monitor HDMI-A-1 "$EXTMON" 0 2560 1440 3440 1440 1 1; monitor DP-1 "$LG1" 1 0 1440 3840 2160 1.5 11
-    monitor DP-2 "$LG2" 2 6000 1440 3840 2160 1.5 21; monitor DP-3 "$LG3" 3 3000 0 3840 2160 1.5 31; } | arr >"$MOCK_DIR/monitors.json"
+# Desk: 4 monitors, per-monitor blocks 0-3.
+desk() {
+  { monitor HDMI-A-1 "$EXTMON" 0 2560 1440 3440 1440 1 1 0000001; monitor DP-1 "$LG1" 1 0 1440 3840 2160 1.5 11 0x00000011
+    monitor DP-2 "$LG2" 2 6000 1440 3840 2160 1.5 21 0x00000012; monitor DP-3 "$LG3" 3 3000 0 3840 2160 1.5 31 0x00000013; } | arr >"$MOCK_DIR/monitors.json"
   printf '0\tHDMI-A-1\t%s\n1\tDP-1\t%s\n2\tDP-2\t%s\n3\tDP-3\t%s\n' "$EXTMON" "$LG1" "$LG2" "$LG3" >"$T/wsstate"
   { client 0xa1 google-chrome "Webapp · Panel operativo - Google Chrome" 3 0 2572 1482 3416 1386 false 0 2909
     client 0xa2 google-chrome "Webapp - Google Chrome" 13 1 12 1482 2536 1386 false 0 2909
@@ -56,7 +56,7 @@ aurora() {
 
 # Laptop: laptop panel (block 0) + external monitor (block 1), only the terminal open.
 laptop() {
-  { monitor eDP-2 "$LAP_PANEL" 0 0 80 2560 1600 1.25 1; monitor DP-3 "$EXT_MON" 1 2048 0 3440 1440 1 11; } | arr >"$MOCK_DIR/monitors.json"
+  { monitor eDP-2 "$LAP_PANEL" 0 0 80 2560 1600 1.25 1; monitor DP-3 "$EXT_MON" 1 2048 0 3440 1440 1 11 0000002; } | arr >"$MOCK_DIR/monitors.json"
   printf '0\teDP-2\t%s\n1\tDP-3\t%s\n' "$LAP_PANEL" "$EXT_MON" >"$T/wsstate"
   client 0xb1 Alacritty Alacritty 11 1 2060 40 1700 1380 false 0 1 | arr >"$MOCK_DIR/clients.json"
   echo 0xb1 >"$MOCK_DIR/active"; : >"$MOCK_DIR/dispatch.log"; : >"$MOCK_DIR/launched.log"

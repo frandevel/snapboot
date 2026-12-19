@@ -59,6 +59,8 @@ as usual.
 | `apply [--dry-run [--json]] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing; `--json` prints the same plan as data, for other programs. |
 | `add [--delay N] [--previous [--keep-self]]` | Add the focused window (or the previous one, never the window you typed in) to the config. |
 | `remove NAME` / `list` | Remove an entry / list entries. |
+| `export FILE [--keep-urls]` | Write your configuration to a file to share with other people (see *Sharing a configuration*). `-` writes to the screen. |
+| `import FILE [--merge\|--replace] [--map N=MONITOR] [--plan [--json]] [--yes]` | Add the apps of a shared file to yours (`--merge`, the default) or replace yours with them. It checks the file, shows the commands it will add and asks first; it keeps a backup. |
 | `import [FILE]` | Convert an Omarchy `escritorios.conf` (default `~/.config/omarchy/escritorios.conf`). |
 | `menu` | Small `gum` menu in the terminal: list, add focused window, remove, test one app. |
 | `menu --gui` | The same idea without a terminal: a picker (Omarchy's menu, or `walker --dmenu`) and desktop notifications. See below. |
@@ -125,6 +127,9 @@ asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for c
   that will be written.
 - **Toolbar**: *Capture what is on screen* (asks every time: merge or replace), *Try* (dry run,
   opens nothing), *Apply*, *Save* (keeps a backup).
+- **Export…** (`e`) / **Import…** (`i`): share your configuration as a file (see *Sharing a
+  configuration*). Import shows every command and lets you pick the local monitor for each
+  monitor of the file; the result opens in the editor, unsaved, so you can check it first.
 - **+ Add app** (`n`): a picker like the Omarchy launcher, no command to remember. Type to
   filter, ↑↓ and Enter (or a double click) to add.
   - *Installed apps*: the apps of the launcher (their `.desktop` files: system, Flatpak,
@@ -287,6 +292,28 @@ neighbouring ones.
   Snapboot adds what rules do not: Omarchy's workspace blocks, starting apps in order and
   telling windows of one app apart, geometry in percent and a fallback when a monitor is
   missing, all in one small file. Many people will not need more than rules.
+
+## Sharing a configuration
+
+`snapboot export FILE` (or **Export…** in the configurator) writes a file that another person
+can import on their computer with `snapboot import FILE` (or **Import…**).
+
+- **Monitors go by model and place**, never by serial number: each monitor becomes a
+  `[monitor N]` section with its model, its place from left to right (`order = 2/3`) and its
+  size, and the apps say `monitor = @N`. On import, a monitor of the same model is used; if
+  the models differ but the count is the same, they are matched left to right; otherwise the
+  apps go to the fallback monitor. You can always choose by hand (`--map N=MONITOR`, or the
+  list in the import window).
+- **URLs are left out** by default, because a saved page can be private; `--keep-urls` (or
+  unticking the box) keeps them. Comments, the `launcher` and the `backend` are never
+  exported or imported: they belong to each computer.
+- **Import never runs anything.** It checks the file first (a header with the format version,
+  known sections and keys only, no control or hidden characters) and refuses it, changing
+  nothing, if something is wrong. Then it lists the commands it will add, since Snapboot runs
+  them at every login, and asks before writing (`--yes` to accept without a terminal). An
+  app whose program is not installed here is added turned off, with a warning. Apps you
+  already have are skipped, and a name that is taken gets a number. The previous file is
+  kept in the backups folder.
 
 ## Security note
 

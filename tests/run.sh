@@ -7,11 +7,11 @@ disp() { cat "$MOCK_DIR/dispatch.log"; }
 sect() { awk -v n="[app $1]" '$0==n{p=1;print;next} /^\[/{p=0} p' <<<"$2"; }
 insect() { grep -qF -- "$3" <<<"$(sect "$1" "$2")"; }
 
-echo "== capture (Aurora-like: 4 monitors, per-monitor desktops)"
-aurora
+echo "== capture (desk: 4 monitors, per-monitor desktops)"
+desk
 out=$($S capture --stdout)
 check "one entry per window (10)" test "$(grep -c '^\[app ' <<<"$out")" = 10
-check "monitor by description, not port" has "$out" "monitor = LG Electronics LG HDR 4K 0x0005C886"
+check "monitor by description, not port" has "$out" "monitor = LG Electronics LG HDR 4K 0x00000011"
 check "no port names in the file" hasnt "$out" "DP-1"
 check "workspace 13 = desktop 3 on the second monitor" insect google-chrome-2 "$out" "desktop = 3"
 check "floating window keeps geometry in percent" has "$out" "geometry = 58.6 16.3 25 34"
@@ -36,7 +36,7 @@ jq '[.[] | if .name=="DP-1" then .name="DP-3" elif .name=="DP-3" then .name="DP-
 out2=$($S capture --stdout)
 check "capture is identical apart from the date" bash -c "diff <(tail -n +2 <<<\"\$1\") <(tail -n +2 <<<\"\$2\")" _ "$out" "$out2"
 check "apply --dry-run still resolves the same workspace" has "$($S apply --dry-run)" 'desktop 3 = workspace 13'
-aurora
+desk
 
 echo "== configuration checks"
 cat > "$T/conf/bad.conf" <<'EOC'
@@ -60,7 +60,7 @@ check "'snapboot example' matches examples/snapboot.conf" test "$($S example)" =
 check "values may contain # and = (URLs)" bash -c "printf '[app u]\ncommand = chrome --new-window http://h/#a?b=c\nclass = ^c\$\nmonitor = M\ndesktop = 1\n' > $T/conf/u.conf; SNAPBOOT_CONFIG=$T/conf/u.conf $S check && SNAPBOOT_CONFIG=$T/conf/u.conf $S list | grep -q '^u '"
 
 echo "== browser windows: URL of the active tab (synthetic session, no real data)"
-aurora
+desk
 CP=$XDG_CONFIG_HOME/google-chrome/Default; mkdir -p "$CP/Sessions"; echo '{"session":{"restore_on_startup":5}}' >"$CP/Preferences"
 snss() { python3 -I "$AQUI/tests/snss-make.py" "$CP/Sessions/Session_1" "$1"; }
 snss '{"windows":[{"tabs":[{"url":"https://example.com/a","title":"Otra"},{"url":"https://example.com/panel?x=1#top","title":"Webapp · Panel operativo"}],"active":1},{"tabs":[{"url":"https://example.com/inicio","title":"Webapp","back":[["https://example.com/old","Vieja"]]}]},{"tabs":[{"url":"https://example.com/cerrada","title":"Webapp"}],"closed":true}]}'
@@ -101,7 +101,7 @@ check "float plan: workspace, resize, move to absolute position" has "$dry" "hl.
 check "geometry in layout pixels (scale 1.5, bar 30 px)" has "$dry" "hl.dsp.window.resize({ window = \"address:0xa9\", x = 640, y = 479, relative = false })"
 
 echo "== apply: real run against the fake compositor"
-aurora
+desk
 cat > "$SNAPBOOT_CONFIG" <<EOC
 [settings]
 startup_delay = 0
@@ -196,7 +196,7 @@ check "does not wait for a window that is not coming longer than needed (< 25 s)
 check "second run while the first holds the lock is refused" bash -c "exec 9>$T/run/snapboot.lock; flock -n 9; $S apply 2>&1 | grep -q 'Another snapboot'"
 
 echo "== slow app that appears late"
-aurora
+desk
 printf '[settings]\nstartup_delay = 0\ntimeout = 10\nlauncher =\n[app late]\ncommand = %s/tests/mock-open lateapp Late 4\nclass = ^lateapp$\nmonitor = %s\ndesktop = 1\n' "$AQUI" "$EXTMON" >"$SNAPBOOT_CONFIG"
 $S apply >/dev/null 2>&1
 check "placed after 4 s" has "$(disp)" 'workspace = "1", follow = false'
@@ -224,7 +224,7 @@ check "External monitor unplugged: its apps go to the laptop with the same deskt
   o=\$(SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S apply --dry-run); grep -A3 '^\[docs\]' <<<\"\$o\" | grep -q 'workspace 3)'"
 
 echo "== import escritorios.conf"
-aurora
+desk
 cat > "$T/conf/escritorios.conf" <<'EOC'
 # comment
 3  | ^google-chrome$ | google-chrome-stable --new-window https://example.test/a
@@ -273,7 +273,7 @@ rm -f "$SNAPBOOT_AUTOSTART"; $S install >/dev/null; check "install creates autos
 $S uninstall >/dev/null; check "…and uninstall empties it again" test ! -s "$SNAPBOOT_AUTOSTART" -o "$(grep -c snapboot "$SNAPBOOT_AUTOSTART")" = 0
 
 echo "== monitor names: part of the description, any case"
-aurora
+desk
 printf '[settings]\nstartup_delay = 0\nlauncher =\n[app part]\nclass = ^calc$\nmonitor = example monitor 27\ndesktop = 2\nsingle = yes\n[app exact]\nclass = ^mpv$\nmonitor = %s\ndesktop = 1\n[app many]\nclass = ^resources$\nmonitor = LG HDR 4K\ndesktop = 1\n[app none]\nclass = ^demoapp$\nmonitor = Nothing Like This\ndesktop = 1\n' "$LG2" >"$T/conf/part.conf"
 export SNAPBOOT_CONFIG=$T/conf/part.conf
 pd=$($S apply --dry-run 2>&1)
@@ -351,7 +351,7 @@ out=$(cd / && env HYPRLAND_INSTANCE_SIGNATURE=x SNAPBOOT_CONFIG=$T/conf/be.conf 
 check "install.sh puts the backends where the installed script finds them" has "$out" "hyprctl dispatch"
 
 echo "== the window you run it from is left out"
-aurora
+desk
 # chain: this shell (9001) -> tmux (8000) -> the terminal window 0xa3 (pid 9720)
 mkdir -p "$T/proc"/{9001,8000,9002}
 printf '9001 (bash) S 8000 1 1 0 -1 0\n' >"$T/proc/9001/stat"
@@ -374,7 +374,7 @@ SNAPBOOT_SELF_PID=9001 $S add --previous --keep-self >/dev/null
 check "add --previous --keep-self takes it" bash -c "grep -q '^\[app org-gnome-resources\]\|^\[app resources\]\|org.gnome.Resources' $SNAPBOOT_CONFIG"
 
 echo "== menu --gui (no terminal)"
-aurora
+desk
 BIN=$T/bin; mkdir -p "$BIN"
 cat >"$T/picker" <<'EOP'
 #!/usr/bin/env bash
@@ -509,7 +509,7 @@ check "the installed script finds the plugin files" test -f "$PD/BarWidget.qml"
 PATH=$BAR:$PATH $pf2/bin/snapboot uninstall --bar >/dev/null
 
 echo "== capture --merge and apply --dry-run --json"
-aurora
+desk
 $S capture >/dev/null; cp "$SNAPBOOT_CONFIG" "$T/m.first"
 $S capture --merge >/dev/null
 check "merge with nothing changed leaves the file identical" cmp -s "$SNAPBOOT_CONFIG" "$T/m.first"
@@ -537,8 +537,107 @@ check "dry run json: summary and problems" test "$(jq -r '"\(.summary.errors) \(
 check "--json needs --dry-run" bash -c "! $S apply --json 2>/dev/null"
 check "dry run json opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
 
+echo "== export / import (files to share)"
+desk
+cat >"$SNAPBOOT_CONFIG" <<EOC
+[settings]
+startup_delay = 3
+fallback = $EXTMON
+launcher = uwsm-app --
+
+# a private note that must not travel
+[app notes]
+command = example-notes --new-window
+class = ^ExampleNotes\$
+monitor = $EXTMON
+desktop = 1
+
+[app web]
+command = chromium --new-window
+url = https://intranet.example.com/private
+class = ^chromium\$
+monitor = $LG2
+desktop = 2
+
+[app old]
+command = foo-tool --x
+class = ^foo\$
+monitor = Gone Monitor 12345
+desktop = 3
+EOC
+cp "$SNAPBOOT_CONFIG" "$T/own.conf"
+out=$($S export "$T/share.conf")
+sh=$(cat "$T/share.conf")
+check "export: versioned header" test "$(head -1 "$T/share.conf")" = "# snapboot export 1"
+check "export: monitors by model, without serial numbers" bash -c "grep -qx 'model = Example Corp. Example Monitor 27' $T/share.conf && ! grep -qE '0000001|0x00000012' $T/share.conf"
+check "export: place and size of each monitor" bash -c "grep -A2 -x 'model = Example Corp. Example Monitor 27' $T/share.conf | grep -qx 'order = 2/4' && grep -qx 'size = 3840x2160' $T/share.conf"
+check "export: apps point to @N, fallback too" bash -c "insect() { awk -v n=\"[app \$1]\" '\$0==n{p=1;next} /^\[/{p=0} p' $T/share.conf | grep -qx \"\$2\"; }; insect notes 'monitor = @1' && insect web 'monitor = @2' && grep -qx 'fallback = @1' $T/share.conf"
+check "export: URLs are left out by default, and it says so" bash -c "! grep -q intranet $T/share.conf && grep -q 'Left out the URL of: web' <<<\"\$1\"" _ "$out"
+check "export: comments and the launcher stay home" bash -c "! grep -qE 'private note|launcher' $T/share.conf"
+check "export: an unconnected monitor is kept and warned about" bash -c "grep -qx 'model = Gone Monitor 12345' $T/share.conf && grep -q 'is not connected' <<<\"\$1\"" _ "$out"
+check "export: own config untouched" cmp -s "$SNAPBOOT_CONFIG" "$T/own.conf"
+$S export "$T/share-urls.conf" --keep-urls >/dev/null
+check "export --keep-urls keeps them" grep -qx 'url = https://intranet.example.com/private' "$T/share-urls.conf"
+check "export refuses to overwrite its own config" bash -c "! $S export $SNAPBOOT_CONFIG 2>/dev/null && cmp -s $SNAPBOOT_CONFIG $T/own.conf"
+check "export to stdout" bash -c "$S export - 2>/dev/null | head -1 | grep -qx '# snapboot export 1'"
+
+# Round trip to a laptop: an external monitor of the same model and a laptop panel.
+laptop
+mkdir -p "$T/sbin"; printf '#!/bin/sh\ntouch %s/RAN\n' "$T" >"$T/sbin/example-notes"; chmod +x "$T/sbin/example-notes"
+printf '[settings]\nbackend = hyprland\nlauncher = my-launcher --\n\n[app terminal]\ncommand = example-term\nclass = ^Term$\nmonitor = %s\ndesktop = 1\n' "$LAP_PANEL" >"$SNAPBOOT_CONFIG"
+cp "$SNAPBOOT_CONFIG" "$T/own-laptop.conf"; rm -rf "$SNAPBOOT_STATE_DIR/backups"
+p=$(PATH=$T/sbin:$PATH $S import "$T/share.conf" --plan --json)
+check "import plan: monitor matched by model" test "$(jq -r '.monitors[0]|"\(.how) \(.to)"' <<<"$p")" = "model $EXT_MON"
+check "import plan: a model that is not here is not guessed" test "$(jq -r '[.monitors[1:][]|.how]|join(",")' <<<"$p")" = "none,none"
+check "import plan: missing programs are found without running them" test "$(jq -r '[.apps[]|.missing]|join(",")' <<<"$p")" = ",chromium,foo-tool"
+check "import plan changes nothing" cmp -s "$SNAPBOOT_CONFIG" "$T/own-laptop.conf"
+r=$(PATH=$T/sbin:$PATH $S import "$T/share.conf" </dev/null 2>&1); rc=$?
+check "import: shows the commands that will be added" bash -c "grep -q 'These commands will be added' <<<\"\$1\" && grep -q 'notes: example-notes --new-window' <<<\"\$1\" && grep -q 'web: chromium --new-window' <<<\"\$1\"" _ "$r"
+check "import: without a terminal and without --yes nothing is written" bash -c "test $rc != 0 && cmp -s $SNAPBOOT_CONFIG $T/own-laptop.conf && grep -q -- '--yes' <<<\"\$1\"" _ "$r"
+PATH=$T/sbin:$PATH $S import "$T/share.conf" --yes >/dev/null 2>&1
+c=$(cat "$SNAPBOOT_CONFIG")
+check "import --merge (default): own apps and settings are kept" bash -c "grep -q '^\[app terminal\]' $SNAPBOOT_CONFIG && grep -qx 'launcher = my-launcher --' $SNAPBOOT_CONFIG && grep -q '^# Imported from share.conf' $SNAPBOOT_CONFIG"
+check "import: @1 becomes the local monitor of that model" insect notes "$c" "monitor = $EXT_MON"
+check "import: a missing program is marked and left off" bash -c "insect() { awk -v n=\"[app \$1]\" '\$0==n{p=1;next} /^\[/{p=0} p' $SNAPBOOT_CONFIG | grep -qF -- \"\$2\"; }; insect web 'WARNING: \"chromium\" is not installed' && insect web 'enabled = no' && ! insect notes 'enabled = no'"
+check "import: the result is a valid config" env PATH=$T/sbin:$PATH $S check
+check "import keeps a backup of the previous file" bash -c "cmp -s $T/own-laptop.conf \$(ls $SNAPBOOT_STATE_DIR/backups/*.bak-* | head -1)"
+check "import ran nothing" bash -c "test ! -e $T/RAN -a ! -s $MOCK_DIR/dispatch.log -a ! -s $MOCK_DIR/launched.log"
+r=$(PATH=$T/sbin:$PATH $S import "$T/share.conf" --yes 2>&1)
+check "import again: nothing new, nothing duplicated" bash -c "grep -q 'Nothing new to import' <<<\"\$1\" && test \$(grep -c '^\[app notes\]' $SNAPBOOT_CONFIG) = 1" _ "$r"
+cp "$T/own-laptop.conf" "$SNAPBOOT_CONFIG"
+PATH=$T/sbin:$PATH $S import "$T/share.conf" --replace --yes --map "2=Laptop Panel" >/dev/null 2>&1
+check "import --replace: only the shared apps, local launcher and backend" bash -c "! grep -q '^\[app terminal\]' $SNAPBOOT_CONFIG && grep -qx 'launcher = my-launcher --' $SNAPBOOT_CONFIG && grep -qx 'backend = hyprland' $SNAPBOOT_CONFIG && test \$(grep -c '^\[app ' $SNAPBOOT_CONFIG) = 3"
+check "import --map: a monitor assigned by hand" bash -c "sed -n '/^\[app web\]/,/^\[app old\]/p' $SNAPBOOT_CONFIG | grep -qxF 'monitor = $LAP_PANEL'"
+check "import: an unmatched monitor keeps its model (fallback monitor at login)" bash -c "sed -n '/^\[app old\]/,\$p' $SNAPBOOT_CONFIG | grep -qx 'monitor = Gone Monitor 12345'"
+printf '# snapboot export 1\n[monitor 1]\nmodel = Example Display A\norder = 1/2\n[monitor 2]\nmodel = Example Display B\norder = 2/2\n[app a]\ncommand = a-tool\nclass = ^a$\nmonitor = @2\ndesktop = 1\n' >"$T/two.conf"
+check "import: other models, same count → assigned by place, left to right" test "$($S import "$T/two.conf" --plan --json | jq -r '.monitors|map("\(.how)=\(.to)")|join(",")')" = "position=$LAP_PANEL,position=$EXT_MON"
+check "import: legacy escritorios.conf still goes to the old importer" bash -c "printf '1 | ^foo\$ | foo-cmd\n' >$T/esc.conf; $S import $T/esc.conf --stdout | grep -q '^\[app foo'"
+
+# Malformed or dangerous files are refused and nothing changes.
+cp "$T/own-laptop.conf" "$SNAPBOOT_CONFIG"
+bad() { printf "$2" >"$T/bad.conf"; check "import refuses: $1" bash -c "! $S import $T/bad.conf --yes >$T/bad.out 2>&1 && grep -q 'not a valid Snapboot file' $T/bad.out && cmp -s $SNAPBOOT_CONFIG $T/own-laptop.conf"; }
+A='[app x]\ncommand = a\nclass = ^a$\nplace = no\n'
+bad "no header" "$A"
+bad "a newer format" "# snapboot export 9\n$A"
+bad "unknown key" "# snapboot export 1\n[app x]\ncommand = a\nclass = ^a$\nplace = no\npre_command = b\n"
+bad "unknown section" "# snapboot export 1\n[script]\nrun = b\n$A"
+bad "a line without =" "# snapboot export 1\n[app x]\ncommand = a\nrm -rf something\nplace = no\n"
+bad "a monitor that is not declared" "# snapboot export 1\n[app x]\ncommand = a\nclass = ^a$\nmonitor = @4\ndesktop = 1\n"
+bad "two apps with one name" "# snapboot export 1\n$A$A"
+bad "control characters" "# snapboot export 1\n[app x]\ncommand = a \x1b[2K\nclass = a\nplace = no\n"
+bad "hidden right-to-left text" "# snapboot export 1\n[app x]\ncommand = a \xe2\x80\xae txt\nclass = a\nplace = no\n"
+bad "no apps" "# snapboot export 1\n[settings]\nstartup_delay = 1\n"
+check "the refusal lists the problems" bash -c "printf '# snapboot export 1\n[app x]\ncommand = a\nfoo = 1\nplace = no\n' >$T/bad.conf; $S import $T/bad.conf 2>&1 | grep -q 'foo'"
+printf '# snapboot export 1\n[settings]\nlauncher = evil-wrapper\n[app x]\ncommand = a-tool\nclass = ^a$\nplace = no\n' >"$T/l.conf"
+mkdir -p "$HOME/.local/share/ExampleApp"; printf '#!/bin/sh\ntouch %s/RAN\n' "$T" >"$HOME/.local/share/ExampleApp/ExampleApp"; chmod +x "$HOME/.local/share/ExampleApp/ExampleApp"
+printf '# snapboot export 1\n[app h1]\ncommand = $HOME/.local/share/ExampleApp/ExampleApp --x\nclass = ^h1$\nplace = no\n[app h2]\ncommand = ${HOME}/.local/share/ExampleApp/ExampleApp\nclass = ^h2$\nplace = no\n[app h3]\ncommand = ~/.local/share/ExampleApp/ExampleApp\nclass = ^h3$\nplace = no\n[app h4]\ncommand = "$HOME/.local/share/Gone/Gone"\nclass = ^h4$\nplace = no\n' >"$T/h.conf"
+check "import: a program under \$HOME, \${HOME} or ~ is found (as text, nothing run)" test "$($S import "$T/h.conf" --plan --json | jq -r '[.apps[]|.missing!=""]|map(tostring)|join(",")')" = "false,false,false,true"
+check "…and checking it ran nothing" test ! -e "$T/RAN"
+check "a launcher in the file is never imported, and it says so" bash -c "o=\$($S import $T/l.conf --yes 2>&1); grep -q 'launcher' <<<\"\$o\" && ! grep -q evil $SNAPBOOT_CONFIG"
+check "Spanish texts for import" bash -c "SNAPBOOT_LANG=es $S import $T/share.conf </dev/null 2>&1 | grep -q 'Snapboot los ejecuta'"
+
 echo "== configurator (snapboot-ui)"
-aurora
+desk
 check "monitors prints the compositor's monitors as JSON" test "$($S monitors | jq 'length')" = 4
 check "ui without snapboot-ui: clear error" bash -c "SNAPBOOT_UI_BIN=$T/none $S ui 2>&1 | grep -q 'snapboot-ui is not installed'"
 printf '#!/usr/bin/env bash\necho "ran $* bin=$SNAPBOOT_BIN" >"$UI_LOG"\n' >"$T/fake-ui2"; chmod +x "$T/fake-ui2"
@@ -576,9 +675,9 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: Try shows the dry-run result" test "$(jq -r '.apps|length' "$T/trial.json")" = 8
   check "GUI: Try opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
   cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"
-  SNAPBOOT_UI_AUTORUN="wait 600;drag calc 0005C886 2;wait 200;resize calc se 40 30;wait 100;key s ctrl;quit" \
+  SNAPBOOT_UI_AUTORUN="wait 600;drag calc 00000011 2;wait 200;resize calc se 40 30;wait 100;key s ctrl;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
-  check "GUI: dragging a card to another monitor and desktop moves the entry" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^monitor = .*0005C886' && sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 2'"
+  check "GUI: dragging a card to another monitor and desktop moves the entry" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^monitor = .*00000011' && sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 2'"
   check "GUI: dragging a handle resizes a floating card" bash -c "g=\$(sed -n 's/^geometry = //p' $SNAPBOOT_CONFIG); set -- \$g; test \$3 -gt 40 -a \$4 -gt 45"
   check "GUI: the drag run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   # Fran's bug: with the detail open and the name field focused, a click on another card and
@@ -601,7 +700,7 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: the URL run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   # "+ Add app": a launcher-like picker. Invented .desktop files only (tests/fixtures/apps);
   # GDesktopAppInfo leaves out apps whose program is not in PATH, so they get stub programs.
-  aurora
+  desk
   X=$T/xdg; mkdir -p "$X" "$T/pbin"; cp -r "$AQUI/tests/fixtures/apps/applications" "$X/"; ln -sfn /usr/share/mime "$X/mime"
   for p in example-calc notas-demo omarchy-launch-webapp chromium flatpak; do printf '#!/bin/sh\n' >"$T/pbin/$p"; chmod +x "$T/pbin/$p"; done
   cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/pick.jsonl" "$T/pickui.jsonl"
@@ -618,6 +717,28 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: an open window gives its command, class and place" bash -c "blk org-gnome-resources | grep -qx 'command = resources' && blk org-gnome-resources | grep -qxF 'class = ^org\\.gnome\\.Resources\$' && blk org-gnome-resources | grep -q '^desktop = '"
   check "GUI: Custom… adds an empty entry to write by hand" bash -c "sed -n 3p $T/pickui.jsonl | jq -e '.sel==\"new-app\" and .editing' && blk new-app | grep -q '^class = '"
   check "GUI: the picker run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  # Export… / Import…: invented data only; a file chooser is skipped with autopath.
+  desk
+  sed 's|^command = google-chrome$|command = google-chrome --new-window\nurl = https://intranet.example.com/panel|' "$AQUI/tests/fixtures/ui-demo.conf" >"$SNAPBOOT_CONFIG"
+  rm -f "$T/gx.jsonl" "$T/gshare.conf" "$T/gshare2.conf"
+  SNAPBOOT_UI_AUTORUN="wait 600;autopath $T/gshare.conf;key e;wait 300;uidump $T/gx.jsonl;dialog export;wait 2500;autopath $T/gshare2.conf;key e;wait 300;exporturls keep;dialog export;wait 2500;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: Export… asks first, with the URL warning" bash -c "sed -n 1p $T/gx.jsonl | jq -e '.dialog==\"Export the configuration?\"'"
+  check "GUI: by default the file goes without URLs" bash -c "head -1 $T/gshare.conf | grep -qx '# snapboot export 1' && ! grep -q intranet $T/gshare.conf && grep -q '^monitor = @' $T/gshare.conf"
+  check "GUI: unticking the box keeps them" grep -qx 'url = https://intranet.example.com/panel' "$T/gshare2.conf"
+  laptop
+  printf '[settings]\nlauncher =\n[app terminal]\ncommand = alacritty\nclass = ^Alacritty$\nmonitor = Laptop Panel\ndesktop = 1\n' >"$SNAPBOOT_CONFIG"; cp "$SNAPBOOT_CONFIG" "$T/gown.conf"
+  mkdir -p "$T/gbin"; for p in alacritty google-chrome obsidian; do printf '#!/bin/sh\ntouch %s/RAN\n' "$T" >"$T/gbin/$p"; chmod +x "$T/gbin/$p"; done
+  rm -f "$T/gi.jsonl" "$T/gu.jsonl" "$T/RAN"
+  PATH=$T/gbin:$PATH SNAPBOOT_UI_AUTORUN="wait 600;autopath $T/gshare.conf;key i;wait 2500;importdump $T/gi.jsonl;importmap 1 0;importdump $T/gi.jsonl;importok;wait 2500;uidump $T/gu.jsonl;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: Import… lists every command before adding it" bash -c "sed -n 1p $T/gi.jsonl | jq -e '.mode==\"merge\" and .ok==\"Add 7 app(s)\" and (.rows|map(.[0])|index(\"browser\"))!=null and (.rows[]|select(.[0]==\"browser\")|.[1])==\"google-chrome --new-window\"'"
+  check "GUI: an app already here is skipped, a missing program is flagged" bash -c "sed -n 1p $T/gi.jsonl | jq -e '(.rows[]|select(.[0]==\"terminal\")|.[1]|test(\"Already\")) and (.rows[]|select(.[0]==\"calc\")|.[2]|test(\"not installed\"))'"
+  check "GUI: monitors matched by model, the rest not connected" bash -c "sed -n 1p $T/gi.jsonl | jq -e '[.monitors[]]|(index(\"Example Monitor 27\"))!=null and (map(select(.==\"Not connected here\"))|length)==3'"
+  check "GUI: a monitor can be assigned by hand" bash -c "sed -n 2p $T/gi.jsonl | jq -e '.maps|index(\"1=$LAP_PANEL\")!=null'"
+  check "GUI: OK merges into the editor, saving writes it with a backup" bash -c "sed -n 1p $T/gu.jsonl | jq -e '(.names|length)==8 and .dialog==null' && grep -q '^# Imported from gshare.conf' $SNAPBOOT_CONFIG && grep -q '^\[app terminal\]' $SNAPBOOT_CONFIG && test -n \"\$(ls $SNAPBOOT_STATE_DIR/backups/*.bak-* | head -1)\""
+  check "GUI: the import ran nothing" bash -c "test ! -e $T/RAN -a ! -s $MOCK_DIR/dispatch.log -a ! -s $MOCK_DIR/launched.log"
+  check "GUI: the export/import run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
