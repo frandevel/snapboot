@@ -306,6 +306,17 @@ still to be confirmed in the live test.
 Entries marked `TODO` (the URLs of Turnera San Ramón and the panel) are disabled until
 filled in.
 
+## Versions
+
+Snapboot uses [semantic versioning](https://semver.org/), applied **per release, not per
+commit**. While the version is below 1.0: a new feature raises the second number
+(0.1.0 → 0.2.0) and a fix raises the third (0.1.0 → 0.1.1). Betas carry `-beta.N`
+(the first release will be `v0.1.0-beta.1`). What changed in each release is in
+[CHANGELOG.md](CHANGELOG.md); unreleased work is listed under «Sin publicar».
+
+The version lives in `VERSION` at the top of `bin/snapboot`. The tests check that it matches
+`pkgver` in `packaging/arch/PKGBUILD` (a `beta` suffix aside: `0.1.0beta1` is `0.1.0-beta.1`).
+
 ## Tests
 
 ```bash
