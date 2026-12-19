@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=Notas Demo
+Exec=notas-demo --new-window %f
+StartupWMClass=NotasDemo
+Icon=accessories-text-editor

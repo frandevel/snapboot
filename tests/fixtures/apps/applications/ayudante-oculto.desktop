@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Ayudante Oculto
+Exec=ayudante-oculto
+NoDisplay=true

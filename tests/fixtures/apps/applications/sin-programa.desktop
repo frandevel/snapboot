@@ -1,0 +1,4 @@
+[Desktop Entry]
+Type=Application
+Name=Sin Programa
+Exec=programa-que-no-existe %U

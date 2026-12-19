@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Name=Panel Web Ejemplo
+Comment=Panel Web Ejemplo
+Exec=omarchy-launch-webapp https://panel.example.com/inicio/
+Terminal=false
+Type=Application
+Icon=web-browser
+StartupNotify=true

@@ -121,6 +121,18 @@ ES = {
     "Not connected": "No conectado",
     "%d app(s) point to a monitor that is not connected.": "%d app(s) apuntan a un monitor que no está conectado.",
     "new-app": "nueva-app",
+    "The class is a guess: if the window is not placed, open the app and use Capture to get the real one.": "La clase es una suposición: si la ventana no se coloca, abre la app y usa «Capturar» para tomar la real.",
+    "Add app": "Añadir app",
+    "Search an app by its name…": "Busca una app por su nombre…",
+    "No installed app matches.": "Ninguna app instalada coincide.",
+    "Installed apps": "Apps instaladas",
+    "Open windows": "Ventanas abiertas",
+    "Reading the open windows…": "Leyendo las ventanas abiertas…",
+    "Could not read the open windows.": "No se pudieron leer las ventanas abiertas.",
+    "No windows are open.": "No hay ventanas abiertas.",
+    "Enter or double click adds it · ↑↓ to move · Esc closes": "Intro o doble clic la añade · ↑↓ para moverte · Esc cierra",
+    "Custom…": "Personalizado…",
+    "An empty entry: you write the command yourself": "Una entrada vacía: escribes tú el comando",
     "Capture failed": "La captura ha fallado",
     "Config problems": "Problemas de la configuración",
     "The file changed on disk": "El fichero ha cambiado en disco",
@@ -307,9 +319,9 @@ class Config:
         return name
 
     # -- edits --
-    def add_app(self, name, fields):
+    def add_app(self, name, fields, note=None):
         name = self.unique_name(name)
-        body = ["%s = %s" % (k, v) for k, v in fields if v != ""] + [""]
+        body = (["# (%s)" % note] if note else []) + ["%s = %s" % (k, v) for k, v in fields if v != ""] + [""]
         c = Chunk("app", name, [], "[app %s]" % name, body)
         self.chunks.append(c)
         self._normalize()
@@ -496,6 +508,90 @@ def backup_file(path, keep=5):
             os.remove(os.path.join(d, f))
         except OSError:
             pass
+
+
+# ----------------------------------------------------------- installed apps ---
+# "+ Add app" offers the apps of the launcher: the visible .desktop files (system,
+# ~/.local/share/applications with Omarchy's web apps, Flatpak). The command is the
+# Exec line without its field codes: it is what the launcher runs, it reads well and
+# can be edited, it goes through the same launcher prefix (uwsm-app --) as the rest,
+# and it is what "snapboot capture" writes for the same app.
+FIELD_CODES = set("fFuUdDnNickvm")
+WEBAPP_HINT_RX = re.compile(r"(^|/|\s)(omarchy-launch(-or-focus)?-webapp)\b|--app=")
+URL_RX = re.compile(r"https?://[^\s\"']+")
+
+
+def clean_exec(s):
+    """Exec line of a .desktop file → command: field codes (%U, %f…) and Flatpak's @@ out."""
+    s = re.sub(r"%(.)", lambda m: "%" if m.group(1) == "%" else ("" if m.group(1) in FIELD_CODES else m.group(0)), s or "")
+    s = re.sub(r"(^|\s)@@[uf]?(?=\s|$)", " ", s)
+    s = re.sub(r"\s(\"\"|'')(?=\s|$)", " ", " " + s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def rx_escape(s):
+    """Escape like the class regexes that capture writes (^chrome-web\\.x\\.com__-Default$)."""
+    return re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", s)
+
+
+def webapp_url(cmd):
+    """URL of a web app command (omarchy-launch-webapp URL, chromium --app=URL), or None."""
+    if not WEBAPP_HINT_RX.search(cmd or ""):
+        return None
+    m = URL_RX.search(cmd)
+    return m.group(0) if m else None
+
+
+def webapp_class(url):
+    """Window class that Chromium gives a web app: chrome-HOST_PATH-PROFILE, with / as _."""
+    from urllib.parse import urlsplit
+    u = urlsplit(url)
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", (u.hostname or "") + "_" + (u.path or "/"))
+    return "^chrome-" + rx_escape(name) + "-.+$"
+
+
+def entry_from_app(app):
+    """App dict {id, name, exec, wmclass} → (name, [(key, value)], note)."""
+    cmd = clean_exec(app.get("exec", ""))
+    url = webapp_url(cmd)
+    if url:
+        return app["name"], [("command", cmd), ("class", webapp_class(url))], \
+            "web app: the window class is the one Chromium gives it; if the window is not placed, use Capture to get the real one"
+    if app.get("wmclass"):
+        return app["name"], [("command", cmd), ("class", "^" + rx_escape(app["wmclass"]) + "$")], \
+            "picked from the installed apps; class from its .desktop file"
+    base = re.sub(r"\.desktop$", "", app.get("id") or "") or os.path.basename(cmd.split(" ")[0]) or "app"
+    return app["name"], [("command", cmd), ("class", "^" + rx_escape(base) + "$")], \
+        "picked from the installed apps; class guessed from the .desktop file name; if the window is not placed, use Capture to get the real one"
+
+
+def installed_apps():
+    """Visible launcher apps, by name: [{id, name, exec, wmclass, icon}] (icon: a Gio.Icon)."""
+    try:
+        import gi
+        gi.require_version("Gio", "2.0")
+        from gi.repository import Gio
+    except (ImportError, ValueError):
+        return []
+    seen, out = set(), []
+    for a in Gio.AppInfo.get_all():
+        if not a.should_show() or a.get_id() in seen:
+            continue
+        seen.add(a.get_id())
+        ex = a.get_string("Exec") if hasattr(a, "get_string") else a.get_commandline()
+        if not ex:
+            continue
+        out.append({"id": a.get_id() or "", "name": a.get_display_name() or a.get_name() or a.get_id(), "exec": ex,
+                    "wmclass": (a.get_startup_wm_class() if hasattr(a, "get_startup_wm_class") else None) or "",
+                    "icon": a.get_icon()})
+    out.sort(key=lambda x: x["name"].casefold())
+    return out
+
+
+def app_matches(app, text):
+    """Launcher-style filter: every word of the search is in the name, id or command."""
+    hay = " ".join((app.get("name", ""), app.get("id", ""), app.get("exec", ""))).casefold()
+    return all(w in hay for w in (text or "").casefold().split())
 
 
 def save_text(path, text):
@@ -1071,6 +1167,7 @@ if HAVE_GTK:
     class Win(Gtk.ApplicationWindow):
         def __init__(self, app):
             super().__init__(application=app, title="Snapboot")
+            self.picker = None   # the "+ Add app" dialog while it is open
             w, h = 1520, 900
             if os.environ.get("SNAPBOOT_UI_SIZE"):
                 try:
@@ -1596,6 +1693,13 @@ if HAVE_GTK:
             d["monitor"].connect("notify::selected", self.on_monitor_dd)
             for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
                 box.append(self.field_row(label, d[key]))
+                if key == "class":
+                    # the class of an app picked from the list may be a guess (web apps, no StartupWMClass)
+                    d["classnote"] = Gtk.Label(label=T("The class is a guess: if the window is not placed, open the app and use Capture to get the real one."), xalign=0, wrap=True)
+                    d["classnote"].add_css_class("snap-warn")
+                    d["classnote"].add_css_class("snap-small")
+                    d["classnote"].set_margin_bottom(6)
+                    box.append(d["classnote"])
             # desktop 1..0
             dbox = Gtk.Box(spacing=2)
             d["desks"] = []
@@ -1900,6 +2004,7 @@ if HAVE_GTK:
             d["command"].set_text(a.get("command"))
             d["url"].set_text(a.get("url"))
             d["class"].set_text(a.get("class"))
+            d["classnote"].set_visible(any(ln.lstrip().startswith("#") and "use Capture" in ln for ln in a.body))
             d["title"].set_text(a.get("title"))
             d["timeout"].set_text(a.get("timeout"))
             labels = self.mon_names()
@@ -1942,6 +2047,9 @@ if HAVE_GTK:
                 a.set(key, value)
             else:
                 a.delete(key)
+            if key == "class":   # a class written by hand is no longer a guess
+                a.body = [ln for ln in a.body if not (ln.lstrip().startswith("#") and "use Capture" in ln)]
+                self.d["classnote"].set_visible(False)
             self.changed(a)
 
         def on_name(self, value):
@@ -2095,14 +2203,219 @@ if HAVE_GTK:
                 self.fill_detail()
 
         def add_app(self):
+            self.open_picker()
+
+        def new_entry_monitor(self):
             m = (self.mon_order() or [None])[0]
             ref = self.sel
-            desc = (m.get("description") or m.get("name")) if m else (ref.get("monitor") if ref else "")
-            c = self.cfg.add_app(T("new-app"), [("command", ""), ("class", "^" + T("new-app").replace("-", "") + "$"), ("monitor", desc), ("desktop", "1"), ("mode", "tile")])
+            return (m.get("description") or m.get("name")) if m else (ref.get("monitor") if ref else "")
+
+        def entry_added(self, c, edit_name=False):
             self.rebuild_list()
             self.select_app(c)
             self.refresh_all()
-            self.open_detail(edit_name=True)
+            self.open_detail(edit_name=edit_name)
+
+        def add_custom(self):
+            """The old way: an empty entry whose command the user writes."""
+            self.close_picker()
+            c = self.cfg.add_app(T("new-app"), [("command", ""), ("class", "^" + T("new-app").replace("-", "") + "$"), ("monitor", self.new_entry_monitor()), ("desktop", "1"), ("mode", "tile")])
+            self.entry_added(c, edit_name=True)
+
+        def add_from_app(self, app):
+            self.close_picker()
+            name, fields, note = entry_from_app(app)
+            c = self.cfg.add_app(name, fields + [("monitor", self.new_entry_monitor()), ("desktop", "1"), ("mode", "tile")], note)
+            self.entry_added(c)
+
+        def add_from_window(self, w):
+            """An entry from an open window, as capture writes it: command, class and where it is now."""
+            self.close_picker()
+            body = list(w.body)
+            while body and not body[-1].strip():
+                body.pop()
+            c = self.cfg.add_app(w.name, [])
+            c.body = body + [""]
+            self.entry_added(c)
+
+        # -- "+ Add app": a launcher-like picker --
+        def picker_row(self, icon, name, sub, item):
+            row = Gtk.ListBoxRow()
+            row._item = item
+            box = Gtk.Box(spacing=12)
+            box.set_margin_top(6)
+            box.set_margin_bottom(6)
+            box.set_margin_start(8)
+            box.set_margin_end(8)
+            img = Gtk.Image.new_from_gicon(icon) if icon is not None else Gtk.Image.new_from_icon_name("application-x-executable")
+            img.set_pixel_size(32)
+            box.append(img)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            nm = Gtk.Label(label=name, xalign=0)
+            nm.add_css_class("snap-name")
+            nm.set_ellipsize(Pango.EllipsizeMode.END)
+            col.append(nm)
+            sl = Gtk.Label(label=sub, xalign=0)
+            sl.add_css_class("snap-muted")
+            sl.add_css_class("snap-small")
+            sl.set_ellipsize(Pango.EllipsizeMode.END)
+            col.append(sl)
+            box.append(col)
+            row.set_child(box)
+            return row
+
+        def open_picker(self):
+            if self.picker is not None:
+                return
+            P = self.picker = {"apps": installed_apps(), "windows": None}
+            dlg = Adw.Dialog()
+            dlg.set_title(T("Add app"))
+            dlg.set_content_width(600)
+            dlg.set_content_height(640)
+            tv = Adw.ToolbarView()
+            hb = Adw.HeaderBar()
+            stack = Adw.ViewStack()
+            sw = Adw.ViewSwitcher()
+            sw.set_stack(stack)
+            sw.set_policy(Adw.ViewSwitcherPolicy.WIDE)
+            hb.set_title_widget(sw)
+            tv.add_top_bar(hb)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            for m in ("top", "bottom", "start", "end"):
+                getattr(box, "set_margin_" + m)(14)
+            search = Gtk.SearchEntry(placeholder_text=T("Search an app by its name…"))
+            box.append(search)
+
+            def make_list(rows, empty):
+                lb = Gtk.ListBox()
+                lb.set_activate_on_single_click(False)
+                lb.set_selection_mode(Gtk.SelectionMode.SINGLE)
+                ph = Gtk.Label(label=empty, wrap=True)
+                ph.add_css_class("snap-muted")
+                ph.set_margin_top(30)
+                lb.set_placeholder(ph)
+                for r in rows:
+                    lb.append(r)
+                lb.set_filter_func(lambda row: app_matches(row._item if isinstance(row._item, dict) else row._item_text, search.get_text()))
+                sc = Gtk.ScrolledWindow(vexpand=True)
+                sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+                sc.set_child(lb)
+                return lb, sc
+
+            rows = [self.picker_row(a["icon"], a["name"], clean_exec(a["exec"]), a) for a in P["apps"]]
+            P["lb_apps"], sc = make_list(rows, T("No installed app matches."))
+            P["lb_apps"].connect("row-activated", lambda lb, row: self.add_from_app(row._item))
+            stack.add_titled_with_icon(sc, "apps", T("Installed apps"), "view-app-grid-symbolic")
+            P["lb_windows"], sc2 = make_list([], T("Reading the open windows…") if self.mons else T("No compositor connected"))
+            P["lb_windows"].connect("row-activated", lambda lb, row: self.add_from_window(row._item))
+            stack.add_titled_with_icon(sc2, "windows", T("Open windows"), "focus-windows-symbolic")
+            stack.set_vexpand(True)
+            box.append(stack)
+            foot = Gtk.Box(spacing=10)
+            hint = Gtk.Label(label=T("Enter or double click adds it · ↑↓ to move · Esc closes"), xalign=0, hexpand=True)
+            hint.add_css_class("snap-dim")
+            hint.add_css_class("snap-small")
+            foot.append(hint)
+            cb = Gtk.Button(label=T("Custom…"))
+            cb.set_tooltip_text(T("An empty entry: you write the command yourself"))
+            cb.connect("clicked", lambda *_: self.add_custom())
+            foot.append(cb)
+            box.append(foot)
+            tv.set_content(box)
+            dlg.set_child(tv)
+            P.update(dlg=dlg, stack=stack, search=search, scrolls={"apps": sc, "windows": sc2})
+
+            def changed(*_):
+                P["lb_apps"].invalidate_filter()
+                P["lb_windows"].invalidate_filter()
+                self.picker_move(0)
+            search.connect("search-changed", changed)
+            search.connect("activate", lambda *_: self.picker_activate())
+            search.connect("stop-search", lambda *_: dlg.close())
+            stack.connect("notify::visible-child-name", lambda *_: self.picker_move(0))
+            keys = Gtk.EventControllerKey()
+            keys.connect("key-pressed", lambda c, kv, kc, st: self.picker_move(1 if Gdk.keyval_name(kv) == "Down" else -1) or True
+                         if Gdk.keyval_name(kv) in ("Down", "Up") else False)
+            search.add_controller(keys)
+            dlg.connect("closed", lambda *_: setattr(self, "picker", None))
+            dlg.present(self)
+            search.grab_focus()
+            self.picker_move(0)
+            if self.mons:
+                import threading
+
+                def work():
+                    res = run_cli(["capture", "--stdout"], timeout=60)
+                    GLib.idle_add(self.picker_windows, P, res)
+                threading.Thread(target=work, daemon=True).start()
+
+        def picker_windows(self, P, res):
+            if self.picker is not P:
+                return False
+            rc, out, err = res
+            lb = P["lb_windows"]
+            if rc != 0:
+                lb.get_placeholder().set_label(T("Could not read the open windows."))
+                return False
+            by_class = {}
+            for a in P["apps"]:
+                for k in (a["wmclass"], re.sub(r"\.desktop$", "", a["id"])):
+                    if k:
+                        by_class.setdefault(k.lower(), a["icon"])
+            n = 0
+            for w in Config(out).apps:
+                title = next((ln.split(":", 1)[1].strip() for ln in w.lead if "window title when captured:" in ln), w.name)
+                cls = w.get("class").strip("^$").replace("\\", "")
+                row = self.picker_row(by_class.get(cls.lower()), title, "%s · %s" % (cls, w.get("command") or "?"), w)
+                row._item_text = {"name": title, "id": cls, "exec": w.get("command")}
+                lb.append(row)
+                n += 1
+            if not n:
+                lb.get_placeholder().set_label(T("No windows are open."))
+            self.picker_move(0)
+            return False
+
+        def picker_list(self):
+            P = self.picker
+            return P["lb_" + (P["stack"].get_visible_child_name() or "apps")] if P else None
+
+        def picker_visible(self, lb):
+            out, i = [], 0
+            while (r := lb.get_row_at_index(i)) is not None:
+                if r.get_child_visible():
+                    out.append(r)
+                i += 1
+            return out
+
+        def picker_move(self, d):
+            """Select the next/previous visible row (d = 0: keep it, or the first one)."""
+            lb = self.picker_list()
+            if lb is None:
+                return
+            rows = self.picker_visible(lb)
+            if not rows:
+                lb.unselect_all()
+                return
+            cur = lb.get_selected_row()
+            i = rows.index(cur) if cur in rows else (-1 if d > 0 else 0)
+            r = rows[max(0, min(len(rows) - 1, i + d))]
+            lb.select_row(r)
+            ok, b = r.compute_bounds(lb)
+            if ok:
+                adj = self.picker["scrolls"][self.picker["stack"].get_visible_child_name()].get_vadjustment()
+                adj.clamp_page(b.get_y(), b.get_y() + b.get_height())
+
+        def picker_activate(self):
+            lb = self.picker_list()
+            r = lb.get_selected_row() if lb is not None else None
+            if r is not None and r.get_child_visible():
+                r.emit("activate")
+
+        def close_picker(self):
+            P = self.picker
+            if P is not None:
+                self.picker = None
+                P["dlg"].force_close()
 
         def confirm_remove(self):
             a = self.sel
@@ -2419,7 +2732,7 @@ if HAVE_GTK:
             return self.handle_key(Gdk.keyval_name(keyval) or "", state)
 
         def handle_key(self, name, state):
-            if self.pages.get_visible_child_name() == "welcome":
+            if self.pages.get_visible_child_name() == "welcome" or self.picker is not None:
                 return False
             ctl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             alt = bool(state & Gdk.ModifierType.ALT_MASK)
@@ -2573,9 +2886,32 @@ if HAVE_GTK:
                 dlg = getattr(self, "remove_dlg", None)
                 with open(args[0], "a", encoding="utf-8") as fh:
                     fh.write(json.dumps({"sel": self.sel.name if self.sel else None, "names": self.cfg.names(),
-                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(),
+                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(), "classnote": self.d["classnote"].get_visible(), "picker": self.picker is not None,
                                          "editing": isinstance(f, Gtk.Editable) or isinstance(getattr(f, "get_parent", lambda: None)(), Gtk.Editable),
                                          "dialog": dlg.get_heading() if dlg is not None and hasattr(dlg, "get_heading") else None}) + "\n")
+            elif op == "pick":        # pick [TEXT…]: write TEXT in the picker's search and press Enter
+                self.picker["search"].set_text(" ".join(args))
+                self.picker["lb_apps"].invalidate_filter()
+                self.picker["lb_windows"].invalidate_filter()
+                self.picker_move(0)
+                self.picker_activate()
+            elif op == "picksearch":  # picksearch [TEXT…]: only write it
+                self.picker["search"].set_text(" ".join(args))
+            elif op == "pickkey":     # pickkey Down|Up|Return: keys in the picker's search
+                (self.picker_activate() if args[0] == "Return" else self.picker_move(1 if args[0] == "Down" else -1))
+            elif op == "pickshot":    # screenshot of the picker (a window of its own here)
+                self.screenshot(args[0], self.picker["dlg"].get_root())
+            elif op == "pickcustom":  # the «Custom…» button
+                self.add_custom()
+            elif op == "picktab":     # picktab apps|windows
+                self.picker["stack"].set_visible_child_name(args[0])
+            elif op == "pickdump":    # visible rows of the picker, as JSON lines
+                lb = self.picker_list()
+                sel = lb.get_selected_row()
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"tab": self.picker["stack"].get_visible_child_name(),
+                                         "rows": [(r._item.get("name") if isinstance(r._item, dict) else r._item_text["name"]) for r in self.picker_visible(lb)],
+                                         "selected": (sel._item.get("name") if isinstance(sel._item, dict) else sel._item_text["name"]) if sel else None}) + "\n")
             elif op == "trialdump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     json.dump(self.trial, f)
@@ -2618,13 +2954,14 @@ if HAVE_GTK:
                 dlg.force_close()
                 self.remove_dlg = None
 
-        def screenshot(self, path):
-            w, h = self.get_width(), self.get_height()
-            paintable = Gtk.WidgetPaintable.new(self)
+        def screenshot(self, path, win=None):
+            win = win or self
+            w, h = win.get_width(), win.get_height()
+            paintable = Gtk.WidgetPaintable.new(win)
             snap = Gtk.Snapshot()
             paintable.snapshot(snap, w, h)
             node = snap.to_node()
-            tex = self.get_native().get_renderer().render_texture(node, None)
+            tex = win.get_native().get_renderer().render_texture(node, None)
             tex.save_to_png(path)
 
 

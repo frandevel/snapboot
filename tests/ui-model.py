@@ -104,6 +104,46 @@ r = U.tile_rects(3, (0, 0, 100, 50))
 check("three tiles: left half, right half split", r[1] == (50, 0, 50, 25) and r[2] == (50, 25, 50, 25))
 check("one tile fills the area", U.tile_rects(1, (1, 2, 3, 4)) == [(1, 2, 3, 4)])
 check("geometry parse/format", U.parse_geometry("58.6 16.3 25 34") == [58.6, 16.3, 25, 34] and U.fmt_geometry([58.6, 16.3, 25.0, 34.0]) == "58.6 16.3 25 34" and U.parse_geometry("1 2") is None)
+# "+ Add app": installed apps (.desktop files are invented, under tests/fixtures/apps)
+check("Exec: field codes out", U.clean_exec("example-calc %U") == "example-calc" and U.clean_exec("notas --new %f --x") == "notas --new --x")
+check("Exec: %% stays a percent sign", U.clean_exec("app --fmt=100%% %u") == "app --fmt=100%")
+check("Exec: Flatpak @@ markers out", U.clean_exec("/usr/bin/flatpak run --command=v org.example.V @@u %U @@") == "/usr/bin/flatpak run --command=v org.example.V")
+check("Exec: an empty quoted field code is dropped", U.clean_exec('app "%F"') == "app")
+check("web app: URL from omarchy-launch-webapp and --app=", U.webapp_url("omarchy-launch-webapp https://a.example.com/x/") == "https://a.example.com/x/" and U.webapp_url('chromium --app="https://b.example.org/"') == "https://b.example.org/" and U.webapp_url("firefox https://c.example.com/") is None)
+check("web app class: as Chromium names it (root path)", U.webapp_class("https://web.example.com/") == r"^chrome-web\.example\.com__-.+$")
+check("web app class: path with / as _", U.webapp_class("https://panel.example.com/inicio/") == r"^chrome-panel\.example\.com__inicio_-.+$")
+n, f, note = U.entry_from_app({"id": "notas-demo.desktop", "name": "Notas Demo", "exec": "notas-demo --new-window %f", "wmclass": "NotasDemo"})
+check("app with StartupWMClass: command and class, no guess", dict(f) == {"command": "notas-demo --new-window", "class": "^NotasDemo$"} and "use Capture" not in note)
+n, f, note = U.entry_from_app({"id": "org.example.Calculadora.desktop", "name": "Calculadora Ejemplo", "exec": "example-calc %U", "wmclass": ""})
+check("app without StartupWMClass: class from the .desktop id, flagged as a guess", dict(f)["class"] == r"^org\.example\.Calculadora$" and "use Capture" in note)
+n, f, note = U.entry_from_app({"id": "x.desktop", "name": "Panel", "exec": "omarchy-launch-webapp https://panel.example.com/", "wmclass": ""})
+check("web app: Omarchy command kept, Chromium class, flagged", dict(f) == {"command": "omarchy-launch-webapp https://panel.example.com/", "class": r"^chrome-panel\.example\.com__-.+$"} and "use Capture" in note)
+c = U.Config("[app a]\ncommand = a\n")
+e = c.add_app("Calculadora Ejemplo", f, note)
+check("picked app: safe name and the note as a comment", e.name == "calculadora-ejemplo" and e.body[0].startswith("# (web app") and e.get("class").startswith("^chrome-"))
+check("filter: every word, any order, any case", U.app_matches({"name": "Calculadora Ejemplo", "id": "org.example.Calculadora.desktop", "exec": "example-calc"}, "ejem CALC") and not U.app_matches({"name": "Notas Demo", "id": "", "exec": ""}, "calc"))
+import json, subprocess
+with tempfile.TemporaryDirectory() as d:
+    os.makedirs(os.path.join(d, "bin"))
+    for prog in ("example-calc", "notas-demo", "omarchy-launch-webapp", "chromium", "flatpak", "ayudante-oculto"):
+        with open(os.path.join(d, "bin", prog), "w") as fh:
+            fh.write("#!/bin/sh\n")
+        os.chmod(os.path.join(d, "bin", prog), 0o755)
+    env = dict(os.environ, XDG_DATA_HOME=os.path.join(d, "none"), XDG_DATA_DIRS=os.path.join(here, "fixtures", "apps"), XDG_CURRENT_DESKTOP="Hyprland",
+               PATH=os.path.join(d, "bin") + ":/usr/bin:/bin")
+    code = ("import importlib.machinery, importlib.util, json, sys\n"
+            "l = importlib.machinery.SourceFileLoader('u', sys.argv[1]); s = importlib.util.spec_from_loader('u', l); U = importlib.util.module_from_spec(s); l.exec_module(U)\n"
+            "print(json.dumps([{k: v for k, v in a.items() if k != 'icon'} for a in U.installed_apps()]))")
+    r = subprocess.run([sys.executable, "-I", "-c", code, os.path.join(here, "..", "bin", "snapboot-ui")], env=env, capture_output=True, text=True)
+    try:
+        apps = json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        apps = []
+names = [a["name"] for a in apps]
+check("installed apps: read from the .desktop files, sorted by name", names == ["Calculadora Ejemplo", "Chat Ejemplo", "Notas Demo", "Panel Web Ejemplo", "Visor Ejemplo"])
+check("installed apps: hidden ones (NoDisplay) are left out", "Ayudante Oculto" not in names)
+check("installed apps: one whose program is not installed is left out, as in the launcher", "Sin Programa" not in names)
+check("installed apps: StartupWMClass is read", any(a["wmclass"] == "NotasDemo" for a in apps))
 # save with backup
 with tempfile.TemporaryDirectory() as d:
     os.environ["SNAPBOOT_STATE_DIR"] = os.path.join(d, "state")

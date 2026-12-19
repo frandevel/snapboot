@@ -599,6 +599,25 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
   check "GUI: the URL field of a browser entry writes url after the command" bash -c "sed -n '/^\[app browser\]/,/^\[app notes\]/p' $SNAPBOOT_CONFIG | grep -A1 '^command = google-chrome' | grep -qx 'url = https://example.org/p?a=1#b'"
   check "GUI: the URL run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  # "+ Add app": a launcher-like picker. Invented .desktop files only (tests/fixtures/apps);
+  # GDesktopAppInfo leaves out apps whose program is not in PATH, so they get stub programs.
+  aurora
+  X=$T/xdg; mkdir -p "$X" "$T/pbin"; cp -r "$AQUI/tests/fixtures/apps/applications" "$X/"; ln -sfn /usr/share/mime "$X/mime"
+  for p in example-calc notas-demo omarchy-launch-webapp chromium flatpak; do printf '#!/bin/sh\n' >"$T/pbin/$p"; chmod +x "$T/pbin/$p"; done
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/pick.jsonl" "$T/pickui.jsonl"
+  XDG_DATA_DIRS=$X GSETTINGS_SCHEMA_DIR=/usr/share/glib-2.0/schemas XDG_CURRENT_DESKTOP=Hyprland PATH=$T/pbin:$PATH \
+  SNAPBOOT_UI_AUTORUN="wait 800;key n;wait 400;pickdump $T/pick.jsonl;picksearch ejem;wait 200;pickdump $T/pick.jsonl;pickkey Down;pickdump $T/pick.jsonl;pickkey Return;wait 300;uidump $T/pickui.jsonl;key n;wait 300;pick notas;wait 300;uidump $T/pickui.jsonl;key n;wait 300;picktab windows;wait 2000;pickdump $T/pick.jsonl;pick resources;wait 300;key n;wait 300;pickcustom;wait 300;uidump $T/pickui.jsonl;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  blk() { sed -n "/^\[app $1\]/,/^\$/p" "$SNAPBOOT_CONFIG"; }; export -f blk
+  check "GUI: + Add app lists the installed apps by name, hidden ones out" bash -c "sed -n 1p $T/pick.jsonl | jq -e '.rows==[\"Calculadora Ejemplo\",\"Chat Ejemplo\",\"Notas Demo\",\"Panel Web Ejemplo\",\"Visor Ejemplo\"] and .selected==\"Calculadora Ejemplo\"'"
+  check "GUI: typing filters the list" bash -c "sed -n 2p $T/pick.jsonl | jq -e '(.rows|index(\"Notas Demo\"))==null and (.rows|length)==4'"
+  check "GUI: the arrows move the selection" bash -c "sed -n 3p $T/pick.jsonl | jq -e '.selected==\"Chat Ejemplo\"'"
+  check "GUI: Enter adds the web app with Chromium's class and says it is a guess" bash -c "blk chat-ejemplo | grep -qxF 'command = chromium --app=\"https://chat.example.org/\"' && blk chat-ejemplo | grep -qxF 'class = ^chrome-chat\\.example\\.org__-.+\$' && sed -n 1p $T/pickui.jsonl | jq -e '.sel==\"chat-ejemplo\" and .classnote and .panel==\"detail\" and (.picker|not)'" 
+  check "GUI: an app with StartupWMClass: Exec without %f, its class, a monitor and desktop 1" bash -c "blk notas-demo | grep -qx 'command = notas-demo --new-window' && blk notas-demo | grep -qxF 'class = ^NotasDemo\$' && blk notas-demo | grep -q '^monitor = .' && blk notas-demo | grep -qx 'desktop = 1' && sed -n 2p $T/pickui.jsonl | jq -e '.classnote|not'"
+  check "GUI: Open windows lists what is on screen" bash -c "sed -n 4p $T/pick.jsonl | jq -e '.tab==\"windows\" and (.rows|index(\"Resources\"))!=null'"
+  check "GUI: an open window gives its command, class and place" bash -c "blk org-gnome-resources | grep -qx 'command = resources' && blk org-gnome-resources | grep -qxF 'class = ^org\\.gnome\\.Resources\$' && blk org-gnome-resources | grep -q '^desktop = '"
+  check "GUI: Custom… adds an empty entry to write by hand" bash -c "sed -n 3p $T/pickui.jsonl | jq -e '.sel==\"new-app\" and .editing' && blk new-app | grep -q '^class = '"
+  check "GUI: the picker run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1

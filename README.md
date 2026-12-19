@@ -125,6 +125,18 @@ asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for c
   that will be written.
 - **Toolbar**: *Capture what is on screen* (asks every time: merge or replace), *Try* (dry run,
   opens nothing), *Apply*, *Save* (keeps a backup).
+- **+ Add app** (`n`): a picker like the Omarchy launcher, no command to remember. Type to
+  filter, ↑↓ and Enter (or a double click) to add.
+  - *Installed apps*: the apps of the launcher (their `.desktop` files: system, Flatpak,
+    `~/.local/share/applications` with Omarchy's web apps). The command is the `Exec` line
+    without its `%U`/`%f` codes, the same thing the launcher runs and capture writes; the
+    class is the app's `StartupWMClass`. When the app does not declare it (or for a web app,
+    whose window class Chromium makes up from the URL) the class is a reasoned guess and the
+    detail says so: if the window is not placed, open the app and use *Capture*.
+  - *Open windows*: the windows on screen, with the command, class and place that capture
+    would write for them.
+  - *Custom…*: an empty entry to write the command by hand. The command stays editable in
+    the detail in every case.
 
 Everything works from the keyboard: arrows select an app (↑↓) and its monitor (←→), `1`…`0`
 the desktop, `t`/`f`/`F` tile, float, fullscreen, Shift+arrows resize a floating app by 5 %,

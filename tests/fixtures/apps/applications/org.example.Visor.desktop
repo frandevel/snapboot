@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Visor Ejemplo
+Exec=flatpak run --branch=stable --arch=x86_64 --command=visor --file-forwarding org.example.Visor @@u %U @@
+Icon=org.example.Visor
