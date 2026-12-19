@@ -84,10 +84,11 @@ Results arrive as `notify-send` notifications.
   files, not a real Waybar.
 
 `snapboot uninstall --bar` removes exactly what was added. A keyboard shortcut is not
-installed; if you want one, add a line like this to your Hyprland bindings yourself:
+installed; if you want one, add this line yourself to `~/.config/hypr/bindings.lua`
+(Omarchy 4.6 keeps personal shortcuts there, with `o.bind`):
 
-```
-bindd = SUPER ALT, S, Snapboot, exec, snapboot menu --gui
+```lua
+o.bind("SUPER + ALT + S", "Snapboot", "snapboot menu --gui")
 ```
 
 ## Visual configurator
