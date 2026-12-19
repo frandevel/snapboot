@@ -39,7 +39,12 @@ makepkg -p PKGBUILD-git -si   # development version; builds and installs with pa
 makepkg -si                   # stable version (PKGBUILD), once its release tag exists
 ```
 
-The package puts the script in `/usr/bin/snapboot`, the backends in
+One package is all you need (`yay -S snapboot`, or the makepkg commands above): it also brings
+the visual configurator (`snapboot-ui`) with its dependencies (`python-gobject`, `python-cairo`,
+`gtk4`, `libadwaita`), a launcher entry called «Snapboot» and the icons. No second package.
+
+The package puts the script in `/usr/bin/snapboot`, the configurator in `/usr/bin/snapboot-ui`, the
+launcher entry in `/usr/share/applications`, the icons in `/usr/share/icons/hicolor`, the backends in
 `/usr/share/snapboot/backends`, the licence in `/usr/share/licenses/snapboot` and the README
 and examples in `/usr/share/doc/snapboot`. After that, `snapboot install` adds the login line
 as usual.
@@ -56,7 +61,7 @@ as usual.
 | `menu` | Small `gum` menu in the terminal: list, add focused window, remove, test one app. |
 | `menu --gui` | The same idea without a terminal: a picker (Omarchy's menu, or `walker --dmenu`) and desktop notifications. See below. |
 | `check` / `init` / `example` | Validate the config / create the commented example / print it. |
-| `ui` | Open the visual configurator (see below). Optional: needs Python, GTK 4 and libadwaita. |
+| `ui` | Open the visual configurator (see below). |
 | `monitors` | Print the compositor's monitors as JSON (what the configurator draws). |
 | `install` / `uninstall` | Add / remove the login line in `autostart.lua`. |
 | `install --bar` / `uninstall --bar` | Add / remove the bar icon that opens `menu --gui`. |
@@ -87,10 +92,11 @@ bindd = SUPER ALT, S, Snapboot, exec, snapboot menu --gui
 
 ## Visual configurator
 
-`snapboot ui` (or «Abrir configurador» / "Open the configurator" in the bar menu) opens a window
-to edit the same `snapboot.conf` without typing it. It is a separate, optional program
-(`bin/snapboot-ui`: Python 3 + GTK 4 + libadwaita; Arch packages `python-gobject`, `python-cairo`,
-`gtk4`, `libadwaita`). The shell script needs none of them and the window does not
+`snapboot ui` (or «Snapboot» in the application launcher, or «Abrir configurador» / "Open the
+configurator" in the bar menu) opens a window to edit the same `snapboot.conf` without typing
+it. It is a separate program in the same package (`bin/snapboot-ui`: Python 3 + GTK 4 +
+libadwaita). The shell script itself needs none of them (with `install.sh` on another distro,
+install `python-gobject`, `python-cairo`, `gtk4` and `libadwaita` yourself) and the window does not
 reimplement anything: it reads and writes the config file (comments and order are kept) and
 asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for capturing.
 

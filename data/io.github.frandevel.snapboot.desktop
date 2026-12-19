@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Snapboot
+GenericName=Startup layout
+GenericName[es]=Disposición de arranque
+Comment=Choose which apps open at login and where each window goes
+Comment[es]=Elige qué apps se abren al iniciar sesión y dónde va cada ventana
+Exec=snapboot ui
+Icon=snapboot
+Terminal=false
+Categories=Settings;Utility;GTK;
+Keywords=startup;autostart;layout;windows;monitors;hyprland;omarchy;arranque;ventanas;
+StartupNotify=true

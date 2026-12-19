@@ -500,6 +500,9 @@ check "ui without snapboot-ui: clear error" bash -c "SNAPBOOT_UI_BIN=$T/none $S 
 printf '#!/usr/bin/env bash\necho "ran $* bin=$SNAPBOOT_BIN" >"$UI_LOG"\n' >"$T/fake-ui2"; chmod +x "$T/fake-ui2"
 : >"$UI_LOG"; SNAPBOOT_UI_BIN=$T/fake-ui2 $S ui --x
 check "ui starts snapboot-ui and passes the snapboot path" grep -q "ran --x bin=$S" "$UI_LOG"
+check "launcher entry runs 'snapboot ui' and names an icon that ships" bash -c "grep -qx 'Exec=snapboot ui' $AQUI/data/io.github.frandevel.snapboot.desktop && test -f $AQUI/data/icons/hicolor/scalable/apps/snapboot.svg && test -f $AQUI/data/icons/hicolor/symbolic/apps/snapboot-symbolic.svg"
+check "one package: PKGBUILDs install the UI, entry and icons and depend on GTK" bash -c "for f in $AQUI/packaging/arch/PKGBUILD $AQUI/packaging/arch/PKGBUILD-git; do grep -q 'usr/bin/snapboot-ui' \$f && grep -q 'usr/share/applications' \$f && grep -q 'usr/share/icons' \$f && grep -q \"^depends=.*\|^         'python'\" \$f && grep -q \"'python-gobject' 'python-cairo' 'gtk4' 'libadwaita'\" \$f && ! grep -q 'optdepends=.*gobject' \$f || exit 1; done"
+check "install.sh installs UI, launcher entry and icons" bash -c "p=\$(mktemp -d); PREFIX=\$p bash $AQUI/install.sh >/dev/null && test -x \$p/bin/snapboot-ui && test -f \$p/share/applications/io.github.frandevel.snapboot.desktop && test -f \$p/share/icons/hicolor/scalable/apps/snapboot.svg; r=\$?; rm -rf \$p; exit \$r"
 mout=$(python3 -I "$AQUI/tests/ui-model.py" 2>&1 | grep -v libEGL)
 nok=$(grep -c '^  ok' <<<"$mout" || true); nfail=$(grep -c '^  FAIL' <<<"$mout" || true)
 OK=$((OK+nok)); FAIL=$((FAIL+nfail)); echo "  $nok model checks ok, $nfail failed"; grep '^  FAIL' <<<"$mout" || true

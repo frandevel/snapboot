@@ -8,13 +8,10 @@ pkgdesc="Declarative startup layout for Omarchy (Hyprland): opens your apps and 
 arch=('any')
 url="https://github.com/frandevel/snapboot"
 license=('MIT')
-depends=('bash' 'jq' 'hyprland' 'util-linux' 'coreutils' 'sed' 'gawk')
+depends=('bash' 'jq' 'hyprland' 'util-linux' 'coreutils' 'sed' 'gawk'
+         'python' 'python-gobject' 'python-cairo' 'gtk4' 'libadwaita')
 optdepends=('uwsm: start the apps with uwsm-app (Omarchy default)'
-            'gum: interactive menu (snapboot menu)'
-            'python-gobject: visual configurator (snapboot ui)'
-            'python-cairo: visual configurator (snapboot ui)'
-            'gtk4: visual configurator (snapboot ui)'
-            'libadwaita: visual configurator (snapboot ui)')
+            'gum: interactive menu (snapboot menu)')
 provides=('snapboot')
 conflicts=('snapboot')
 source=("$pkgname::git+https://github.com/frandevel/snapboot.git")
@@ -36,6 +33,9 @@ package() {
 
   install -Dm755 bin/snapboot "$pkgdir/usr/bin/snapboot"
   install -Dm755 bin/snapboot-ui "$pkgdir/usr/bin/snapboot-ui"
+  install -Dm644 data/io.github.frandevel.snapboot.desktop "$pkgdir/usr/share/applications/io.github.frandevel.snapboot.desktop"
+  install -dm755 "$pkgdir/usr/share/icons"
+  cp -r --no-preserve=ownership data/icons/hicolor "$pkgdir/usr/share/icons/"
   install -dm755 "$pkgdir/usr/share/snapboot/backends"
   install -m644 backends/*.sh "$pkgdir/usr/share/snapboot/backends/"
   install -dm755 "$pkgdir/usr/share/snapboot/omarchy-plugin"
