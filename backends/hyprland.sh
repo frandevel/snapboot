@@ -1,6 +1,6 @@
 # Snapboot backend: Hyprland (0.55+ with the Lua configuration), tuned for Omarchy.
-# Sourced by bin/snapboot; never run on its own. See "Porting to other compositors"
-# in the README for the contract every backend follows.
+# Sourced by bin/snapboot; never run on its own. See docs/porting.md
+# for the contract every backend follows.
 #
 # Everything that talks to hyprctl, depends on Hyprland's window model or on Omarchy's
 # workspace layout lives here. The core only calls the wm_* functions below.

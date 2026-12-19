@@ -69,7 +69,7 @@ say() { printf '%s\n' "$*"; log "$*"; }
 
 # --------------------------------------------------------------- backends ---
 # One file per compositor in backends/NAME.sh, loaded with "source". The core only
-# calls the wm_* functions (see "Porting to other compositors" in the README).
+# calls the wm_* functions (see docs/porting.md).
 # Which one: "backend = auto|NAME" in [settings] (or SNAPBOOT_BACKEND), auto = detect.
 backend_dirs() {
   [[ -n ${SNAPBOOT_LIB:-} ]] && echo "$SNAPBOOT_LIB"
@@ -112,7 +112,7 @@ backend_load() {
   fi
   if ! f=$(backend_file "$want"); then
     case $want in
-      sway|niri|kde) BACKEND_ERR=$(t "%s is not supported yet (backends available: %s). See \"Porting to other compositors\" in the README." "$want" "$(backend_available)") ;;
+      sway|niri|kde) BACKEND_ERR=$(t "%s is not supported yet (backends available: %s). See docs/porting.md." "$want" "$(backend_available)") ;;
       *) BACKEND_ERR=$(t "Unknown backend \"%s\" (backends available: %s). Set backend = auto in [settings] to detect it." "$want" "$(backend_available)") ;;
     esac
     return 1
