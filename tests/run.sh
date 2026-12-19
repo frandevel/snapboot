@@ -59,6 +59,37 @@ check "example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/snapboot
 check "'snapboot example' matches examples/snapboot.conf" test "$($S example)" = "$(cat "$AQUI/examples/snapboot.conf")"
 check "values may contain # and = (URLs)" bash -c "printf '[app u]\ncommand = chrome --new-window http://h/#a?b=c\nclass = ^c\$\nmonitor = M\ndesktop = 1\n' > $T/conf/u.conf; SNAPBOOT_CONFIG=$T/conf/u.conf $S check && SNAPBOOT_CONFIG=$T/conf/u.conf $S list | grep -q '^u '"
 
+echo "== browser windows: URL of the active tab (synthetic session, no real data)"
+aurora
+CP=$XDG_CONFIG_HOME/google-chrome/Default; mkdir -p "$CP/Sessions"; echo '{"session":{"restore_on_startup":5}}' >"$CP/Preferences"
+snss() { python3 -I "$AQUI/tests/snss-make.py" "$CP/Sessions/Session_1" "$1"; }
+snss '{"windows":[{"tabs":[{"url":"https://example.com/a","title":"Otra"},{"url":"https://example.com/panel?x=1#top","title":"Turnera · Panel operativo"}],"active":1},{"tabs":[{"url":"https://example.com/inicio","title":"Turnera","back":[["https://example.com/old","Vieja"]]}]},{"tabs":[{"url":"https://example.com/cerrada","title":"Turnera"}],"closed":true}]}'
+out=$($S capture --stdout)
+check "capture: browser window gets the URL of its active tab" insect google-chrome "$out" "url = https://example.com/panel?x=1#top"
+check "…the other window too (current page, not the history)" insect google-chrome-2 "$out" "url = https://example.com/inicio"
+check "…a closed window with the same title is ignored" hasnt "$out" "cerrada"
+check "…the command keeps --new-window" insect google-chrome "$out" "command = google-chrome-stable --new-window"
+check "…web apps are left alone (no url key)" bash -c '! grep -q "^url" <<<"$(awk "/^\[app chrome-/{p=1;next} /^\[/{p=0} p" <<<"$1")"' _ "$out"
+check "…the captured file is valid" bash -c "printf '%s\n' \"\$1\" > $T/conf/url.conf; SNAPBOOT_CONFIG=$T/conf/url.conf $S check" _ "$out"
+check "capture says how many windows got their URL, in Spanish" has "$(SNAPBOOT_LANG=es $S capture 2>&1)" "2 con la URL"
+cp "$T/conf/url.conf" "$SNAPBOOT_CONFIG"
+dry=$($S apply --dry-run)
+check "apply opens the URL in a new window (quoted)" has "$dry" 'google-chrome-stable --new-window https://example.com/panel\?x=1#top'
+check "no warning while the browser does not restore its session" bash -c "! $S check 2>&1 | grep -q 'open twice'"
+echo '{"session":{"restore_on_startup":1}}' >"$CP/Preferences"
+check "'Continue where you left off': check warns and still passes" bash -c "$S check 2>$T/chk.err; test \$? = 0 && grep -q 'warning: .*open twice' $T/chk.err"
+check "…the dry run shows it as a warning" bash -c "$S apply --dry-run --json | jq -e '[.apps[]|select(.name==\"google-chrome\")][0] | .status==\"warning\" and (.messages|join(\" \")|test(\"twice\"))'"
+check "…capture writes the warning next to the entry" has "$($S capture --stdout)" "# WARNING: google-chrome reopens"
+echo '{"session":{"restore_on_startup":5}}' >"$CP/Preferences"
+snss '{"windows":[{"tabs":[{"url":"https://example.com/uno","title":"Turnera"}]},{"tabs":[{"url":"https://example.com/dos","title":"Turnera"}]}]}'
+out=$($S capture --stdout)
+check "same title, two different URLs: no url, a TODO instead" bash -c '! grep -q "^url" <<<"$1" && grep -q "TODO: add the URL" <<<"$1"' _ "$(sect google-chrome-2 "$out")"
+rm -rf "$XDG_CONFIG_HOME/google-chrome"
+out=$($S capture --stdout 2>&1); rc=$?
+check "no browser profile: capture works, no url" test "$rc" = 0 -a -z "$(grep '^url' <<<"$out")"
+check "url without a command is reported" has "$(printf '[app u]\nurl = https://example.com/\nclass = ^c$\nmonitor = M\ndesktop = 1\n' > $T/conf/u2.conf; SNAPBOOT_CONFIG=$T/conf/u2.conf $S check 2>&1)" "url needs a command"
+rm -f "$SNAPBOOT_CONFIG"
+
 echo "== apply --dry-run changes nothing"
 cp "$T/conf/cap.conf" "$SNAPBOOT_CONFIG"; : >"$MOCK_DIR/dispatch.log"; rm -rf "$T/state"
 dry=$($S apply --dry-run)
@@ -563,6 +594,11 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: the Remove button in the footer still asks" bash -c "sed -n 5p $T/del.jsonl | jq -e '.dialog|tostring|test(\"mail\")'"
   check "…and removes it from the file when saved" bash -c "! grep -q '^\[app mail\]' $SNAPBOOT_CONFIG && ! grep -q '^\[app chat\]' $SNAPBOOT_CONFIG && grep -q '^\[app browser\]' $SNAPBOOT_CONFIG"
   check "GUI: the Delete run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"
+  SNAPBOOT_UI_AUTORUN="wait 600;key Down;key Return;text url https://example.org/p?a=1#b;wait 100;key Escape;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: the URL field of a browser entry writes url after the command" bash -c "sed -n '/^\[app browser\]/,/^\[app notes\]/p' $SNAPBOOT_CONFIG | grep -A1 '^command = google-chrome' | grep -qx 'url = https://example.org/p?a=1#b'"
+  check "GUI: the URL run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1

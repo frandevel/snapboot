@@ -125,6 +125,7 @@ ES = {
     "Config problems": "Problemas de la configuración",
     "The file changed on disk": "El fichero ha cambiado en disco",
     "no desktop": "sin escritorio",
+    "browser: page to open": "navegador: página que abre",
     "SESSION AND BAR": "SESIÓN Y BARRA",
     "Start at login": "Arrancar al iniciar sesión",
     "Icon in the bar": "Icono en la barra",
@@ -158,7 +159,7 @@ def T(s, *a):
 
 # --------------------------------------------------------------- config file ---
 HEADER_RX = re.compile(r"^\s*\[(.*)\]\s*$")
-KEY_ORDER = ["command", "class", "title", "monitor", "desktop", "mode", "geometry", "single", "place", "timeout", "enabled"]
+KEY_ORDER = ["command", "url", "class", "title", "monitor", "desktop", "mode", "geometry", "single", "place", "timeout", "enabled"]
 
 
 def slug(s):
@@ -201,12 +202,17 @@ class Chunk:
             if self.body[i].split("=", 1)[1].strip() != value:
                 self.body[i] = "%s = %s" % (key, value)
             return
-        last = -1
+        # a new key goes after the keys that come before it in KEY_ORDER (url right
+        # after command); otherwise after the last key of the entry
+        before = KEY_ORDER[:KEY_ORDER.index(key)] if key in KEY_ORDER else None
+        last = after = -1
         for j, ln in enumerate(self.body):
             s = ln.strip()
             if s and not s.startswith("#") and "=" in s:
                 last = j
-        self.body.insert(last + 1, "%s = %s" % (key, value))
+                if before is not None and s.split("=", 1)[0].strip().lower() in before:
+                    after = j
+        self.body.insert((after if after >= 0 else last) + 1, "%s = %s" % (key, value))
 
     def delete(self, key):
         i = self._find(key)
@@ -1583,11 +1589,12 @@ if HAVE_GTK:
             d = {}
             d["name"] = self.entry("", self.on_name)
             d["command"] = self.entry("", lambda v: self.set_field("command", v))
+            d["url"] = self.entry(T("browser: page to open"), lambda v: self.set_field("url", v))
             d["class"] = self.entry("^app$", lambda v: self.set_field("class", v))
             d["title"] = self.entry(T("optional"), lambda v: self.set_field("title", v))
             d["monitor"] = Gtk.DropDown()
             d["monitor"].connect("notify::selected", self.on_monitor_dd)
-            for key, label in (("name", T("Name")), ("command", T("Command")), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
+            for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
                 box.append(self.field_row(label, d[key]))
             # desktop 1..0
             dbox = Gtk.Box(spacing=2)
@@ -1891,6 +1898,7 @@ if HAVE_GTK:
             d = self.d
             d["name"].set_text(a.name)
             d["command"].set_text(a.get("command"))
+            d["url"].set_text(a.get("url"))
             d["class"].set_text(a.get("class"))
             d["title"].set_text(a.get("title"))
             d["timeout"].set_text(a.get("timeout"))

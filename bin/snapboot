@@ -26,6 +26,8 @@ declare -A ES=(
   ["No configuration at %s. Run: snapboot capture   (or: snapboot init)"]="No hay configuración en %s. Ejecuta: snapboot capture   (o: snapboot init)"
   ["Saved %d app(s) to %s\n"]="Guardadas %d aplicaciones en %s\n"
   ["Previous configuration kept in %s\n"]="La configuración anterior se guarda en %s\n"
+  ["Browser windows: %d with the URL of their active tab, %d without (their tab could not be matched for sure).\n"]="Ventanas de navegador: %d con la URL de su pestaña activa, %d sin ella (no se pudo emparejar su pestaña con seguridad).\n"
+  ["%s reopens its last session when it starts (\"Continue where you left off\", profile %s): its windows may open twice. Turn that off in the browser, or remove url from these entries."]="%s vuelve a abrir su última sesión al arrancar («Continuar donde lo dejaste», perfil %s): sus ventanas pueden abrirse dos veces. Desactívalo en el navegador o quita url de estas entradas."
   ["Edit the file to fix the commands marked TODO."]="Edita el fichero para corregir las órdenes marcadas con TODO."
   ["Created %s\n"]="Creado %s\n"
   ["%s already exists\n"]="%s ya existe\n"
@@ -222,7 +224,8 @@ app_problems() {
     ( if $p != "no" and ((.desktop // "")|test("^([1-9]|10)$")|not) then "desktop must be 1-10" else empty end),
     ( if $p != "no" and (.monitor // "") == "" then "needs a monitor (description)" else empty end),
     ( if (.geometry // "") != "" and ((.geometry|test("^ *[0-9.]+( +[0-9.]+){3} *$"))|not) then "geometry must be: x y width height (percent)" else empty end),
-    ( if (.geometry // "") != "" and $m != "float" then "geometry only applies to mode = float" else empty end)' <<<"$1"
+    ( if (.geometry // "") != "" and $m != "float" then "geometry only applies to mode = float" else empty end),
+    ( if (.url // "") != "" and (.command // "") == "" then "url needs a command (the browser that opens it)" else empty end)' <<<"$1"
 }
 
 # With Hyprland running: monitor settings that match more than one connected monitor.
@@ -233,6 +236,17 @@ check_monitors() {
     [[ -z $m ]] && continue
     a=$(mon_ambiguity "$mons" "$m"); [[ -n $a ]] && printf '\n%s' "$a"
   done < <(jq -r '[.apps[].monitor // empty] + [.settings.fallback // empty] | unique[]' <<<"$CJ")
+  return 0
+}
+
+class_name() { local c=$1; c=${c#^}; c=${c%$}; printf '%s' "${c//\\/}"; }   # ^google-chrome$ → google-chrome
+# Entries with url whose browser reopens its last session: a warning, not an error.
+check_browsers() {
+  local c rs
+  while IFS= read -r c; do
+    [[ -n $c ]] || continue
+    rs=$(browser_restores "$c"); [[ -n $rs ]] && printf 'warning: %s\n' "$(restore_warning "$c" "$rs")"
+  done < <(jq -r '[.apps[] | select((.url // "") != "" and (.enabled // "yes") != "no") | .class // empty] | unique[]' <<<"$CJ" | while IFS= read -r x; do class_name "$x"; echo; done)
   return 0
 }
 
@@ -317,6 +331,114 @@ slug() { local s; s=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/\\//g; s/[^a
 rx_escape() { printf '%s' "$1" | sed -E 's/[][\.^$*+?(){}|]/\\&/g'; }
 BROWSER_RX='^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$'
 
+# --------------------------------------------------- browser session (URLs) ---
+# Chromium browsers keep their open windows in PROFILE/Sessions/Session_* (SNSS: a list of
+# commands). It is only read: for each open window, the title and URL of its active tab.
+browser_root() {  # window class → the browser's config folder (empty: not known)
+  case $1 in
+    google-chrome) echo "$XCONF/google-chrome" ;;
+    chromium) echo "$XCONF/chromium" ;;
+    brave-browser|Brave-browser|brave-origin) echo "$XCONF/BraveSoftware/Brave-Browser" ;;
+    microsoft-edge) echo "$XCONF/microsoft-edge" ;;
+    Vivaldi-stable) echo "$XCONF/vivaldi" ;;
+  esac
+}
+SNSS_PY='
+import json, os, struct, sys, glob
+mode, root = sys.argv[1], sys.argv[2]
+profiles = [d for d in sorted(glob.glob(os.path.join(root, "*"))) if os.path.isfile(os.path.join(d, "Preferences"))]
+if mode == "restore":
+    # "Continue where you left off" is session.restore_on_startup = 1.
+    for d in profiles:
+        try:
+            with open(os.path.join(d, "Preferences"), encoding="utf-8") as f:
+                if (json.load(f).get("session") or {}).get("restore_on_startup") == 1:
+                    print(os.path.basename(d))
+        except (OSError, ValueError, AttributeError):
+            pass
+    sys.exit(0)
+
+def windows(path):
+    with open(path, "rb") as f:
+        data = f.read()
+    if data[:4] != b"SNSS":
+        return []
+    tabs, wins, closed, pos = {}, {}, set(), 8
+    def pair(b):
+        return struct.unpack_from("<ii", b)
+    while pos + 2 <= len(data):
+        size, = struct.unpack_from("<H", data, pos); pos += 2
+        if size == 0 or pos + size > len(data):
+            break
+        cid, body = data[pos], data[pos + 1:pos + size]; pos += size
+        try:
+            if cid == 0:                                   # tab -> window
+                w, t = pair(body); tabs.setdefault(t, {})["win"] = w; wins.setdefault(w, {})
+            elif cid == 2:                                 # tab position in its window
+                t, i = pair(body); tabs.setdefault(t, {})["idx"] = i
+            elif cid == 6:                                 # a navigation of a tab (pickle)
+                p = 4; t, i = struct.unpack_from("<ii", body, p); p += 8
+                n, = struct.unpack_from("<i", body, p); p += 4
+                url = body[p:p + n].decode("utf-8", "replace"); p += (n + 3) & ~3
+                n, = struct.unpack_from("<i", body, p); p += 4
+                title = body[p:p + 2 * n].decode("utf-16-le", "replace")
+                tabs.setdefault(t, {}).setdefault("navs", {})[i] = (url, title)
+            elif cid == 7:                                 # current navigation of a tab
+                t, i = pair(body); tabs.setdefault(t, {})["sel"] = i
+            elif cid == 8:                                 # active tab of a window
+                w, i = pair(body); wins.setdefault(w, {})["sel"] = i
+            elif cid == 16:                                # tab closed
+                tabs.pop(struct.unpack_from("<i", body)[0], None)
+            elif cid == 17:                                # window closed
+                closed.add(struct.unpack_from("<i", body)[0])
+        except struct.error:
+            continue
+    out = []
+    for w, wd in wins.items():
+        if w in closed:
+            continue
+        mine = [t for t in tabs.values() if t.get("win") == w and t.get("navs")]
+        if not mine:
+            continue
+        act = [t for t in mine if t.get("idx", 0) == wd.get("sel", 0)] if len(mine) > 1 else mine
+        if len(act) != 1:
+            continue
+        navs = act[0]["navs"]; i = act[0].get("sel", max(navs))
+        if i in navs:
+            url, title = navs[i]
+            out.append({"title": title, "url": url})
+    return out
+
+res = []
+for d in profiles:
+    files = sorted(glob.glob(os.path.join(d, "Sessions", "Session_*")), key=os.path.getmtime)
+    if not files and os.path.isfile(os.path.join(d, "Current Session")):
+        files = [os.path.join(d, "Current Session")]
+    if files:
+        try:
+            res += windows(files[-1])
+        except OSError:
+            pass
+print(json.dumps(res))
+'
+browser_tabs() {  # window class → JSON [{title,url}] of the active tab of each open window
+  local root; root=$(browser_root "$1")
+  [[ -n $root && -d $root ]] && command -v python3 >/dev/null 2>&1 || { echo '[]'; return; }
+  python3 -I -c "$SNSS_PY" tabs "$root" 2>/dev/null || echo '[]'
+}
+browser_restores() {  # window class → profile names with "Continue where you left off"
+  local root; root=$(browser_root "$1")
+  [[ -n $root && -d $root ]] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -I -c "$SNSS_PY" restore "$root" 2>/dev/null | paste -sd, | sed 's/,/, /g'
+}
+# The URL of a window, by its title: "<tab title> - <browser>". Only when exactly one URL
+# fits that title (two windows showing the same page are fine; two pages with the same
+# title are not).
+browser_url_for() {  # tabs_json window_title → url (empty when not sure)
+  jq -r --arg t "$2" '[.[] | .title as $x | select($x != "" and (($t | startswith($x + " - ")) or $t == $x)) | .url] | unique
+    | if length == 1 then .[0] else empty end' <<<"$1"
+}
+
 browser_bin() {  # pid → command name of the browser that owns the window
   local exe; exe=$(readlink "$PROC/$1/exe" 2>/dev/null)
   case $exe in
@@ -356,7 +478,9 @@ deduce_command() {  # client_json → "command<TAB>note"
     else printf '%s --app=%s\tweb app; URL guessed from the window class\n' "$(browser_bin "$pid")" "$url"; fi; return
   fi
   if [[ $cls =~ $BROWSER_RX ]]; then
-    printf '%s --new-window\tTODO: add the URL this window should open\n' "$(browser_bin "$pid")"; return
+    if [[ -n ${2:-} ]]; then printf '%s --new-window\tbrowser window; its URL is the active tab when captured\n' "$(browser_bin "$pid")"
+    else printf '%s --new-window\tTODO: add the URL this window should open (url = ...); its tab could not be matched for sure\n' "$(browser_bin "$pid")"; fi
+    return
   fi
   if cmd=$(desktop_exec "$cls"); then printf '%s\tfrom its .desktop file\n' "$cmd"; return; fi
   if [[ -r $PROC/$pid/cmdline ]]; then
@@ -370,7 +494,7 @@ deduce_command() {  # client_json → "command<TAB>note"
 # One [app] block for a client. $1 client JSON, $2 monitors JSON, $3 entry name,
 # $4 "launch" (it opens the app) or "adopt" (another entry already opened the process).
 app_block() {
-  local cl=$1 mons=$2 name=$3 how=$4 cls title mode mon desc ws slot geom cmd note fs fl at sz
+  local cl=$1 mons=$2 name=$3 how=$4 cls title mode mon desc ws slot geom cmd note fs fl at sz url=""
   cls=$(jq -r '.class' <<<"$cl"); title=$(jq -r '.title' <<<"$cl")
   fs=$(jq -r '.fullscreen' <<<"$cl"); fl=$(jq -r '.floating' <<<"$cl")
   mode=tile; [[ $fl == true ]] && mode=float; [[ $fs == 2 || $fs == 3 ]] && mode=fullscreen
@@ -378,9 +502,14 @@ app_block() {
   ws=$(jq -r '.workspace.id' <<<"$cl"); slot=$(wm_desktop_slot "$ws")
   printf '\n# %s\n[app %s]\n' "window title when captured: ${title:0:70}" "$name"
   if [[ $how == launch ]]; then
-    IFS=$'\t' read -r cmd note < <(deduce_command "$cl")
+    [[ $cls =~ $BROWSER_RX && -n ${BTABS[$cls]:-} ]] && url=$(browser_url_for "${BTABS[$cls]}" "$title")
+    IFS=$'\t' read -r cmd note < <(deduce_command "$cl" "$url")
     [[ $note == TODO* ]] && printf '# %s\n' "$note"
     printf 'command = %s\n' "$cmd"
+    if [[ -n $url ]]; then
+      printf 'url = %s\n' "$url"
+      [[ -n ${BRESTORE[$cls]:-} ]] && printf '# WARNING: %s\n' "$(restore_warning "$cls" "${BRESTORE[$cls]}")"
+    fi
     [[ $note != TODO* ]] && printf '# (command: %s; edit it by hand if it is not right)\n' "$note"
     [[ $note == *"running process"* ]] && printf '# WARNING: copied from the running process arguments. Remove any token, key or password before you share this file.\n'
   else
@@ -444,6 +573,8 @@ launcher = uwsm-app --
 #
 #   command  = how to start it (run by bash -c). Leave it out to only place a window that
 #              another entry (or the app itself) opens: it is looked for by class/title.
+#   url      = for a browser window: the page it opens (added after command, which should
+#              end in --new-window). "snapboot capture" fills it from the active tab.
 #   class    = regular expression for the Hyprland window class.
 #   title    = optional regular expression for the title. Several windows of one app
 #              (browser windows, charts) are told apart by the order they are opened in,
@@ -498,8 +629,13 @@ cmd_capture() {
   mons=$(monitors_json); all=$(clients_json)
   [[ $keep == 1 ]] || self=$(self_window "$all")   # not the terminal this was typed in
   cls=$(capturable "$skip" "$self" <<<"$all")
-  declare -A seen_slug=() seen_class=() ; CLASS_COUNT=()
+  declare -A seen_slug=() seen_class=() BTABS=() BRESTORE=(); CLASS_COUNT=()
   while IFS= read -r c; do CLASS_COUNT[$c]=$(( ${CLASS_COUNT[$c]:-0} + 1 )); done < <(jq -r '.[].class' <<<"$cls")
+  # Browser windows: the URL of their active tab, read from the browser's session file.
+  for c in "${!CLASS_COUNT[@]}"; do
+    [[ $c =~ $BROWSER_RX ]] || continue
+    BTABS[$c]=$(browser_tabs "$c"); BRESTORE[$c]=$(browser_restores "$c")
+  done
   local body="" settings="" ; declare -A BLOCK=(); local -a ORDER=()
   if [[ -r $CONF ]] && CJ=$(conf_json); then
     settings=$(awk '/^\[settings\]/{p=1} /^\[/&&!/^\[settings\]/{p=0} p{l[++n]=$0} END{while(n>0&&(l[n]~/^#/||l[n]==""))n--; for(i=1;i<=n;i++)print l[i]}' "$CONF")
@@ -516,7 +652,7 @@ cmd_capture() {
     BLOCK[$name]=$(app_block "$cl" "$mons" "$name" "$how"); ORDER+=("$name")
     body+="${BLOCK[$name]}"$'\n'; n=$((n+1))
   done < <(jq -c '.[]' <<<"$cls")
-  if [[ $merge == 1 && $stdout == 0 && -s $out ]]; then capture_merge "$out"; return; fi
+  if [[ $merge == 1 && $stdout == 0 && -s $out ]]; then capture_merge "$out"; capture_url_note "$body"; return; fi
   local text
   text=$(printf '# Written by "snapboot capture" on %s. Edit freely; run "snapboot apply --dry-run" to preview.\n\n%s\n%s\n' \
         "$(date '+%F %T')" "$settings" "$body")
@@ -524,7 +660,18 @@ cmd_capture() {
   mkdir -p "$(dirname "$out")"
   if [[ -s $out ]]; then backup_file "$out"; t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"; fi
   printf '%s\n' "$text" >"$out"; t "Saved %d app(s) to %s\n" "$n" "$out"
+  capture_url_note "$body"
   grep -q TODO "$out" && { t "Edit the file to fix the commands marked TODO."; echo; }
+}
+capture_url_note() {  # body of the captured blocks → one line about browser URLs
+  local with without
+  with=$(grep -c '^url = ' <<<"$1"); without=$(grep -c 'TODO: add the URL' <<<"$1")
+  [[ $((with + without)) -gt 0 ]] && t "Browser windows: %d with the URL of their active tab, %d without (their tab could not be matched for sure).\n" "$with" "$without"
+  grep -q '^# WARNING: .*last session' <<<"$1" && { grep -m1 '^# WARNING: .*last session' <<<"$1" | sed 's/^# WARNING: //'; }
+  return 0
+}
+restore_warning() {  # class profiles
+  t "%s reopens its last session when it starts (\"Continue where you left off\", profile %s): its windows may open twice. Turn that off in the browser, or remove url from these entries." "$1" "$2"
 }
 
 cmd_init() {
@@ -676,12 +823,19 @@ fld() { jq -r --arg k "$1" --arg d "${2:-}" '.[$k] // $d' <<<"$APP"; }
 apply_app() {
   local app=$1 name cmd cls title monitor desk mode geom single place tmo en
   APP=$app; local f=fld
-  name=$($f _name); cmd=$($f command); cls=$($f class); title=$($f title); monitor=$($f monitor)
+  local url
+  name=$($f _name); cmd=$($f command); cls=$($f class); title=$($f title); monitor=$($f monitor); url=$($f url)
   desk=$($f desktop); mode=$($f mode tile); geom=$($f geometry); single=$($f single no); place=$($f place yes)
   tmo=$($f timeout "$(setting timeout 30)"); en=$($f enabled yes)
   [[ $en == no ]] && { say "[$name] disabled, skipped"; return; }
   local pr; pr=$(app_problems "$app"); [[ -n $pr ]] && { say "[$name] invalid entry, skipped: ${pr//$'\n'/; }"; return; }
 
+  # A browser window opens on its page: the URL goes after the command (--new-window ...).
+  [[ -n $url && -n $cmd ]] && cmd+=" $(printf '%q' "$url")"
+  if [[ -n $url ]]; then
+    local bc rs; bc=$(class_name "$cls"); rs=$(browser_restores "$bc")
+    [[ -n $rs ]] && say "[$name] $(restore_warning "$bc" "$rs")"
+  fi
   local launcher; launcher=$(setting launcher "uwsm-app --")
   [[ -z $launcher || $launcher == "uwsm-app --" && -z $(command -v uwsm-app) ]] && launcher=""
   local before win="" adopted=""
@@ -1104,7 +1258,7 @@ main() {
     menu) cmd_menu "$@" ;;
     init) cmd_init ;;
     example) example_conf ;;
-    check) load_conf; p=$(validate_conf); p+=$(check_monitors)
+    check) load_conf; check_browsers >&2; p=$(validate_conf); p+=$(check_monitors)
            [[ -n $p ]] && { printf '%s\n' "$p" | sed '/^$/d' >&2; exit 1; }; echo ok ;;
     install) cmd_install "$@" ;;
     uninstall) cmd_uninstall "$@" ;;

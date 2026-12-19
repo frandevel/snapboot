@@ -158,7 +158,36 @@ mode = tile                                     # tile | float | fullscreen
 Per entry keys: `command`, `class`, `title` (regex, to tell windows of one app apart),
 `monitor`, `desktop`, `mode`, `geometry` (`x y w h` in **percent**, float only),
 `single` (reuse a window that is already open), `place = no` (only start it),
-`timeout`, `enabled = no`.
+`timeout`, `enabled = no`, `url` (see below).
+
+### Browser windows and their URL
+
+For a normal Chromium-family browser window (Google Chrome, Chromium, Brave, Edge,
+Vivaldi) `capture` writes the page of its **active tab**:
+
+```ini
+[app google-chrome]
+command = google-chrome-stable --new-window
+url = https://example.com/panel
+class = ^google-chrome$
+title = ^Panel
+```
+
+`apply` appends `url` to `command`, so the window opens with that page. The URL comes
+from the browser's own session file (`~/.config/<browser>/<profile>/Sessions/`), read
+only, matched to each window by the active tab's title. No debug port, no extension.
+If the match is not certain (two open tabs with that title and different pages, the
+session not written yet, an unknown browser) the entry gets a `TODO` comment instead of
+a URL and capture says how many windows were left without one. Only the active tab is
+kept, not the other tabs of the window. Web apps (`--app=`, `omarchy-launch-webapp`)
+already carry their URL in `command` and are left alone. You can edit or clear the URL
+by hand or in the configurator (field **URL** of the entry).
+
+> **"Continue where you left off".** If the browser reopens its last session when it
+> starts (`session.restore_on_startup = 1` in the profile's `Preferences`), the restored
+> windows and the ones Snapboot opens add up: they may appear twice. `capture`, `check`
+> and `apply --dry-run` (the configurator's **Try**) warn about it. Turn that setting
+> off, or remove `url` from those entries and let the browser restore them.
 
 ## Design decisions
 
