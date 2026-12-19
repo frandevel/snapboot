@@ -21,6 +21,7 @@ the «Versions» section of the README.
 - Arch Linux / Omarchy packages (`snapboot` and `snapboot-git`) in `packaging/arch`.
 - Browser windows reopen with the address of their active tab (a «URL» field in the configurator).
 - A warning when the browser restores its last session and may open extra windows.
+- «+ Add app» opens a picker like the Omarchy launcher: search your installed apps (web apps and Flatpak included) or your open windows, and Snapboot fills in the command and the window class for you. «Custom…» still lets you write the command yourself.
 
 ### Fixed
 
