@@ -130,6 +130,14 @@ desktop = 4
 command = $AQUI/tests/mock-open selfapp Self 0
 class = ^selfapp\$
 place = no
+
+# last entry, placed and a little slow: apply cannot end before selfapp (started on its
+# own) has opened and stolen the focus, so the final focus restore always comes after it
+[app tail]
+command = $AQUI/tests/mock-open tailapp Tail 1
+class = ^tailapp\$
+monitor = $LG2
+desktop = 5
 EOC
 # a single-instance app that is already running
 client 0xc1 oneapp One 11 1 0 0 800 600 false 0 99 | jq -s '.' > "$MOCK_DIR/extra.json"
@@ -149,6 +157,8 @@ check "…each one went to its own monitor's desktop" bash -c "grep -q 'workspac
 check "monitor not connected: falls back and says so in the log" has "$lg" '[gone] monitor "Some Unplugged Monitor" is not connected; using "Dell Inc. DELL S3425DW 5L0QR44"'
 check "…the fallback keeps the desktop number (workspace 4)" has "$dl" '"4", follow = false'
 check "place = no: only started, never moved" test "$(grep -c '^selfapp$' "$MOCK_DIR/launched.log")" = 1 -a "$(grep -c "\[selfplaced\] ok" <<<"$lg")" = 0
+# selfapp opens by itself: make sure its window is there before judging the focus
+for _ in $(seq 100); do grep -q '"selfapp"' "$MOCK_DIR/clients.json" && break; sleep 0.1; done
 check "focus ends where it started (apps stole it)" test "$(cat "$MOCK_DIR/active")" = 0xa8
 check "focus is restored with a dispatch" has "$dl" 'hl.dsp.focus({ window = "address:0xa8" })'
 check "does not wait for a window that is not coming longer than needed (< 25 s)" test "$el" -lt 25
