@@ -27,6 +27,23 @@ snapboot install             # add ONE line to ~/.config/hypr/autostart.lua
 `snapboot uninstall` removes that line again. Snapboot only ever edits the block
 between its own two marker comments; the rest of `autostart.lua` is never touched.
 
+## Arch Linux / Omarchy
+
+There is a PKGBUILD in `packaging/arch/`. The stable one is `PKGBUILD` (`snapboot`) and the
+development one is `PKGBUILD-git` (`snapboot-git`, from the latest git commit). To build and
+install it with makepkg:
+
+```bash
+cd packaging/arch
+makepkg -p PKGBUILD-git -si   # development version; builds and installs with pacman
+makepkg -si                   # stable version (PKGBUILD), once its release tag exists
+```
+
+The package puts the script in `/usr/bin/snapboot`, the backends in
+`/usr/share/snapboot/backends`, the licence in `/usr/share/licenses/snapboot` and the README
+and examples in `/usr/share/doc/snapboot`. After that, `snapboot install` adds the login line
+as usual.
+
 ## Commands
 
 | Command | What it does |
