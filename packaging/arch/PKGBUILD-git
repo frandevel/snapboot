@@ -19,7 +19,7 @@ sha256sums=('SKIP')
 pkgver() {
   cd "$srcdir/$pkgname"
   if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
-    git describe --long --tags --abbrev=7 | sed 's/^v//;s/-/./g'
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
   else
     # Sin tags: versión de VERSION + número de commits + hash corto
     printf '%s.r%s.g%s' "$(sed -n 's/^VERSION=//p' bin/snapboot)" \
