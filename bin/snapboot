@@ -89,6 +89,7 @@ declare -A ES=(
   ["Merged into %s: %d updated, %d added, %d kept as they were\n"]="Mezclado en %s: %d actualizadas, %d añadidas, %d sin tocar\n"
   ["Cannot create a temporary file."]="No se puede crear un fichero temporal."
   ["Merge failed; the file was not changed."]="La mezcla ha fallado; el fichero no se ha cambiado."
+  ["snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."]="snapboot-ui no está instalado (necesita python-gobject, gtk4 y libadwaita)."
   ["Unknown command: %s"]="Orden desconocida: %s"
   ["%d problem(s) in %s"]="%d problema(s) en %s"
 )
@@ -978,6 +979,15 @@ cmd_menu() {
   done
 }
 
+# The visual configurator is a separate program (needs Python, GTK 4 and libadwaita).
+cmd_ui() {
+  local ui="" d
+  for d in "$SELF_DIR" "$(dirname "$SELF")"; do [[ -x $d/snapboot-ui ]] && { ui=$d/snapboot-ui; break; }; done
+  [[ -z $ui ]] && ui=$(command -v snapboot-ui) || true
+  [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
+  SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
+}
+
 usage() {
   cat <<EOF
 snapboot $VERSION - open your apps at login and place each window.
@@ -995,6 +1005,8 @@ snapboot $VERSION - open your apps at login and place each window.
   snapboot import [FILE] [--stdout]
                                   convert Omarchy's escritorios.conf
   snapboot menu [--gui]           interactive menu (gum); --gui: no terminal, for a bar icon or key
+  snapboot ui                     visual configurator (separate program, GTK 4)
+  snapboot monitors               print the connected monitors as JSON
   snapboot init                   create an example configuration
   snapboot install | uninstall    add / remove the login autostart line (Hyprland: ~/.config/hypr/autostart.lua)
   snapboot install | uninstall --bar
@@ -1013,6 +1025,8 @@ main() {
     add) cmd_add "$@" ;;
     remove|rm) cmd_remove "$@" ;;
     list|ls) cmd_list ;;
+    monitors) wm_env; monitors_json ;;
+    ui) cmd_ui "$@" ;;
     import) cmd_import "$@" ;;
     menu) cmd_menu "$@" ;;
     init) cmd_init ;;
