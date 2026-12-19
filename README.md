@@ -48,8 +48,8 @@ as usual.
 
 | Command | What it does |
 |---|---|
-| `capture [--stdout] [--output F] [--skip-class RX] [--keep-self]` | Save the current layout as a config. The window you run it from (your terminal, even through tmux or a shell) is left out; `--keep-self` keeps it. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
-| `apply [--dry-run] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing. |
+| `capture [--stdout] [--output F] [--skip-class RX] [--keep-self] [--merge]` | Save the current layout as a config (`--merge`: update the position of entries that already exist, matched by class and title, add new windows, delete nothing, keep comments and order). The window you run it from (your terminal, even through tmux or a shell) is left out; `--keep-self` keeps it. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
+| `apply [--dry-run [--json]] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing; `--json` prints the same plan as data, for other programs. |
 | `add [--delay N] [--previous [--keep-self]]` | Add the focused window (or the previous one, never the window you typed in) to the config. |
 | `remove NAME` / `list` | Remove an entry / list entries. |
 | `import [FILE]` | Convert an Omarchy `escritorios.conf` (default `~/.config/omarchy/escritorios.conf`). |

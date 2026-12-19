@@ -86,6 +86,9 @@ declare -A ES=(
   ["Removed."]="Quitada."
   ["The log is empty."]="El registro está vacío."
   ["Already installed in %s\n"]="Ya está instalado en %s\n"
+  ["Merged into %s: %d updated, %d added, %d kept as they were\n"]="Mezclado en %s: %d actualizadas, %d añadidas, %d sin tocar\n"
+  ["Cannot create a temporary file."]="No se puede crear un fichero temporal."
+  ["Merge failed; the file was not changed."]="La mezcla ha fallado; el fichero no se ha cambiado."
   ["Unknown command: %s"]="Orden desconocida: %s"
   ["%d problem(s) in %s"]="%d problema(s) en %s"
 )
@@ -165,7 +168,8 @@ active_addr()   { wm_active; }
 # Config → JSON {settings:{}, apps:[{_name,_line,key:value…}]}. INI-like:
 #   [settings] / [app NAME], "key = value" lines, whole-line "#" comments.
 conf_json() {
-  [[ -r $CONF ]] || return 1
+  local f=${1:-$CONF}
+  [[ -r $f ]] || return 1
   awk '
     function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s); return s }
     function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
@@ -183,7 +187,7 @@ conf_json() {
       k = tolower(trim(substr($0, 1, i - 1))); v = trim(substr($0, i + 1))
       cur = cur ",\"" esc(k) "\":\"" esc(v) "\""
     }
-    END { flush(); printf "]" }' "$CONF" \
+    END { flush(); printf "]" }' "$f" \
   | jq -c '{settings: (map(select(._sec=="settings"))|add // {}), apps: map(select(._sec=="app")), bad: map(select(._sec!="app" and ._sec!="settings"))}'
 }
 
@@ -470,9 +474,9 @@ EOF
 write_conf_header() { example_conf | sed -n '1,/^# Command prefix/p;/^launcher =/p' ; }
 
 cmd_capture() {
-  local out=$CONF stdout=0 skip="" a keep=0
+  local out=$CONF stdout=0 skip="" a keep=0 merge=0
   while [[ $# -gt 0 ]]; do case $1 in
-    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;; --keep-self) keep=1 ;;
+    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;; --keep-self) keep=1 ;; --merge) merge=1 ;;
     *) die "Unknown command: %s" "$1" ;; esac; shift; done
   wm_env
   local mons cls list n=0 i name cl how all self=""
@@ -481,7 +485,7 @@ cmd_capture() {
   cls=$(capturable "$skip" "$self" <<<"$all")
   declare -A seen_slug=() seen_class=() ; CLASS_COUNT=()
   while IFS= read -r c; do CLASS_COUNT[$c]=$(( ${CLASS_COUNT[$c]:-0} + 1 )); done < <(jq -r '.[].class' <<<"$cls")
-  local body="" settings=""
+  local body="" settings="" ; declare -A BLOCK=(); local -a ORDER=()
   if [[ -r $CONF ]] && CJ=$(conf_json); then
     settings=$(awk '/^\[settings\]/{p=1} /^\[/&&!/^\[settings\]/{p=0} p{l[++n]=$0} END{while(n>0&&(l[n]~/^#/||l[n]==""))n--; for(i=1;i<=n;i++)print l[i]}' "$CONF")
   fi
@@ -494,8 +498,10 @@ cmd_capture() {
     # A second window of a non-browser app is opened by the first one's process.
     if [[ ! $c =~ $BROWSER_RX && -n ${seen_class[$c]:-} ]]; then how=adopt; fi
     seen_class[$c]=1
-    body+=$(app_block "$cl" "$mons" "$name" "$how")$'\n'; n=$((n+1))
+    BLOCK[$name]=$(app_block "$cl" "$mons" "$name" "$how"); ORDER+=("$name")
+    body+="${BLOCK[$name]}"$'\n'; n=$((n+1))
   done < <(jq -c '.[]' <<<"$cls")
+  if [[ $merge == 1 && $stdout == 0 && -s $out ]]; then capture_merge "$out"; return; fi
   local text
   text=$(printf '# Written by "snapboot capture" on %s. Edit freely; run "snapboot apply --dry-run" to preview.\n\n%s\n%s\n' \
         "$(date '+%F %T')" "$settings" "$body")
@@ -512,6 +518,68 @@ cmd_init() {
 }
 
 # Add the focused window (or the previous one, or one after a delay) to the config.
+# "capture --merge": update the position of the entries that already exist (matched by
+# class, and by title when both have one), add the new windows at the end, and keep every
+# entry whose app is not open now. Comments, commands and the order of the file stay.
+# Uses BLOCK / ORDER from cmd_capture.
+capture_merge() {
+  local out=$1 tmp plan cap ex
+  tmp=$(mktemp "${TMPDIR:-/tmp}/snapboot-cap.XXXXXX") || die "Cannot create a temporary file."
+  { for name in "${ORDER[@]}"; do printf '%s\n' "${BLOCK[$name]}"; done; } >"$tmp"
+  cap=$(conf_json "$tmp") || cap='{"apps":[]}'; ex=$(conf_json "$out") || ex='{"apps":[]}'
+  plan=$(jq -n -c --argjson cap "$cap" --argjson ex "$ex" '
+    reduce $cap.apps[] as $c ({used: [], upd: [], add: []};
+      ( .used as $u | [ $ex.apps[] | select(._name as $n | (.class // "") == ($c.class // "") and (($u | index($n)) == null)) ] ) as $cand
+      | ( ($cand | map(select((.title // "") == ($c.title // ""))) | first) // ($cand | map(select((.title // "") == "" or ($c.title // "") == "")) | first) ) as $m
+      | if $m == null then .add += [$c._name]
+        else .used += [$m._name]
+           | if ($m.place // "yes") == "no" then .
+             else .upd += [{name: $m._name, monitor: $c.monitor, desktop: $c.desktop, mode: $c.mode, geometry: ($c.geometry // "")}] end
+        end)
+    | . as $st | {upd, add, kept: (($ex.apps | map(._name)) - $st.used | length), matched: (.used | length)}')
+  local names; names=$(jq -r '.apps[]._name' <<<"$ex")
+  # edits: name TAB key TAB value (empty value = delete the line)
+  local edits; edits=$(jq -r '.upd[] | .name as $n | ["monitor","desktop","mode","geometry"][] as $k | [$n, $k, .[$k]] | @tsv' <<<"$plan")
+  backup_file "$out"
+  awk -F'\t' -v edits="$edits" '
+    BEGIN { n = split(edits, L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[1] != "") val[f[1] SUBSEP f[2]] = f[3]; has[f[1]] = 1 } }
+    function trim(x) { sub(/^[ \t\r]+/, "", x); sub(/[ \t\r]+$/, "", x); return x }
+    function flush(   i, k, done, last) {
+      if (cnt == 0) return
+      if (name != "" && (name in has)) {
+        last = 0
+        for (i = 1; i <= cnt; i++) if (key[i] != "") last = i
+        for (i = 1; i <= cnt; i++) {
+          k = key[i]
+          if (k in want) { done[k] = 1; if (want[k] == "") continue; print k " = " want[k]
+            } else print buf[i]
+          if (i == last) for (j = 1; j <= 4; j++) { kk = order[j]; if (!(kk in done) && want[kk] != "" && !(kk in seen)) { print kk " = " want[kk]; done[kk] = 1 } }
+        }
+      } else for (i = 1; i <= cnt; i++) print buf[i]
+      cnt = 0
+    }
+    /^[ \t]*\[/ { flush(); h = trim($0); name = ""
+      if (h ~ /^\[[ \t]*app[ \t]+/) { name = h; sub(/^\[[ \t]*app[ \t]+/, "", name); sub(/[ \t]*\]$/, "", name) }
+      split("", want); split("", seen); order[1]="monitor"; order[2]="desktop"; order[3]="mode"; order[4]="geometry"
+      for (j = 1; j <= 4; j++) if ((name SUBSEP order[j]) in val) want[order[j]] = val[name SUBSEP order[j]]
+      cnt = 1; buf[1] = $0; key[1] = ""; next }
+    { cnt++; buf[cnt] = $0; key[cnt] = ""
+      if ($0 !~ /^[ \t]*(#|$)/ && index($0, "=") > 0) { kk = tolower(trim(substr($0, 1, index($0, "=") - 1))); if (kk in want) { key[cnt] = kk; seen[kk] = 1 } else key[cnt] = "_" } }
+    END { flush() }' "$out" >"$out.snapboot.tmp" || { rm -f "$tmp" "$out.snapboot.tmp"; die "Merge failed; the file was not changed."; }
+  mv -f "$out.snapboot.tmp" "$out"
+  # New windows: their blocks go at the end, with a free name.
+  local nm new nadd=0 base i
+  while IFS= read -r nm; do
+    [[ -n $nm ]] || continue
+    new=$nm; i=1; while grep -qxF "$new" <<<"$names"; do i=$((i+1)); new="$nm-$i"; done
+    names+=$'\n'"$new"
+    { printf '%s\n' "${BLOCK[$nm]}" | sed "s/^\[app $nm\]\$/[app $new]/"; } >>"$out"; nadd=$((nadd+1))
+  done < <(jq -r '.add[]' <<<"$plan")
+  rm -f "$tmp"
+  t "Merged into %s: %d updated, %d added, %d kept as they were\n" "$out" "$(jq '.upd|length' <<<"$plan")" "$nadd" "$(jq '.kept' <<<"$plan")"
+  t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"
+}
+
 cmd_add() {
   local delay=0 prev=0 a keep=0
   while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; --keep-self) keep=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
@@ -657,10 +725,41 @@ apply_app() {
   say "[$name] ok: ${adopted:+reused window }$win -> $(jq -r '.name' <<<"$mon") workspace $ws ($mode)${fb:+, fallback monitor}"
 }
 
+# "apply --dry-run --json": the same plan as the text dry run, one object per app, for a
+# program (the configurator) to show. Nothing is opened or moved.
+apply_plan_json() {
+  local only=$1 app out name idx=0 objs=() st msgs start mon desk ws mode geom line
+  while IFS= read -r -u3 app; do
+    name=$(jq -r '._name' <<<"$app"); [[ -n $only && $name != "$only" ]] && continue
+    idx=$((idx+1)); out=$(apply_app "$app" 2>&1); st=ready; start=""; mon=""; desk=""; ws=""; mode=""; geom=""; msgs=()
+    while IFS= read -r line; do
+      case $line in
+        "[$name] disabled"*) st=disabled ;;
+        "[$name] invalid entry"*) st=error; msgs+=("${line#"[$name] "}") ;;
+        "[$name] start: "*) start=${line#"[$name] start: "} ;;
+        "[$name] already open"*) [[ $st == ready ]] && st=reused ;;
+        "[$name] no command"*|*"place = no"*) ;;
+        "[$name] "*) [[ $st == ready || $st == reused ]] && st=warning; msgs+=("${line#"[$name] "}") ;;
+        *"-> monitor "*) mon=${line#*-> monitor }; mon=${mon%% *}
+          desk=$(sed -nE 's/.*\(desktop ([0-9]+) = workspace ([0-9]+)\).*/\1/p' <<<"$line"); ws=$(sed -nE 's/.*workspace ([0-9]+)\).*/\1/p' <<<"$line")
+          mode=$(sed -nE 's/.*\), ([a-z]+).*/\1/p' <<<"$line"); geom=$(sed -nE 's/.*geometry ([0-9. ]+) %.*/\1/p' <<<"$line") ;;
+      esac
+    done <<<"$out"
+    objs+=("$(jq -n -c --argjson i "$idx" --arg name "$name" --arg st "$st" --arg start "$start" --arg mon "$mon" --arg desk "$desk" --arg ws "$ws" \
+      --arg mode "$mode" --arg geom "$geom" --args '{index:$i,name:$name,status:$st,start:$start,monitor:$mon,desktop:$desk,workspace:$ws,mode:$mode,geometry:$geom,messages:$ARGS.positional}' "${msgs[@]}")")
+  done 3< <(jq -c '.apps[]' <<<"$CJ")
+  [[ -n $only && $idx -eq 0 ]] && die "No such entry: %s" "$only"
+  printf '%s\n' "${objs[@]}" | jq -s -c --argjson p "$(validate_conf | jq -R . | jq -s -c .)" \
+    '{dry_run:true, problems:$p, summary:{apps:length, ready:(map(select(.status=="ready"))|length), reused:(map(select(.status=="reused"))|length),
+      warnings:(map(select(.status=="warning"))|length), disabled:(map(select(.status=="disabled"))|length), errors:(map(select(.status=="error"))|length)}, apps:.}'
+}
+
 cmd_apply() {
-  DRY=0; local only="" lock
-  while [[ $# -gt 0 ]]; do case $1 in --dry-run|-n) DRY=1 ;; --only) only=$2; shift ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  DRY=0; local only="" lock json=0
+  while [[ $# -gt 0 ]]; do case $1 in --dry-run|-n) DRY=1 ;; --json) json=1 ;; --only) only=$2; shift ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  [[ $json == 1 && $DRY == 0 ]] && die "Unknown command: %s" "--json (only with --dry-run)"
   wm_env; load_conf
+  [[ $json == 1 ]] && { apply_plan_json "$only"; return; }
   local problems; problems=$(validate_conf); if [[ -n $problems ]]; then printf '%s\n' "$problems" >&2; fi
   if [[ $DRY == 0 ]]; then
     exec 9>"${XDG_RUNTIME_DIR:-/tmp}/snapboot.lock"; flock -n 9 || die "Another snapboot is already running."
@@ -883,10 +982,11 @@ usage() {
   cat <<EOF
 snapboot $VERSION - open your apps at login and place each window.
 
-  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX] [--keep-self]
+  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX] [--keep-self] [--merge]
                                   save the current layout as the configuration
-                                  (the window it is run from is left out; --keep-self keeps it)
-  snapboot apply [--dry-run] [--only NAME]
+                                  (the window it is run from is left out; --keep-self keeps it;
+                                   --merge updates existing entries and adds new ones, deletes nothing)
+  snapboot apply [--dry-run [--json]] [--only NAME]
                                   open the apps and place them (run at login)
   snapboot add [--delay SECONDS | --previous [--keep-self]]
                                   add the focused window to the configuration

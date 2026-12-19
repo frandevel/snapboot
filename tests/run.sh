@@ -457,6 +457,35 @@ out=$(cd / && PATH=$BAR:$PATH $pf2/bin/snapboot install --bar 2>&1)
 check "the installed script finds the plugin files" test -f "$PD/BarWidget.qml"
 PATH=$BAR:$PATH $pf2/bin/snapboot uninstall --bar >/dev/null
 
+echo "== capture --merge and apply --dry-run --json"
+aurora
+$S capture >/dev/null; cp "$SNAPBOOT_CONFIG" "$T/m.first"
+$S capture --merge >/dev/null
+check "merge with nothing changed leaves the file identical" cmp -s "$SNAPBOOT_CONFIG" "$T/m.first"
+sed -i 's/^\[app calc\]/# my note\n[app calc]/' "$SNAPBOOT_CONFIG"
+printf '\n# not open now\n[app ghost]\ncommand = ghost\nclass = ^ghost$\nmonitor = %s\ndesktop = 4\n' "$DELL" >>"$SNAPBOOT_CONFIG"
+sed -i 's/^desktop = 3$/desktop = 9/' "$SNAPBOOT_CONFIG"
+jq 'map(if .address=="0xa9" then .at=[1700,1800] else . end) + [{"address":"0xff","class":"newapp","initialClass":"newapp","title":"New","at":[2572,1482],"size":[800,600],"floating":true,"fullscreen":0,"fullscreenClient":0,"workspace":{"id":2,"name":"2"},"monitor":0,"pid":5001,"mapped":true,"hidden":false,"focusHistoryID":0}]' "$MOCK_DIR/clients.json" >"$MOCK_DIR/c2" && mv "$MOCK_DIR/c2" "$MOCK_DIR/clients.json"
+out=$($S capture --merge)
+check "merge reports what it did" has "$out" "1 added, 1 kept"
+check "merge: positions of existing entries are updated" bash -c "grep -q '^geometry = 66.4 23.4 25 34' $SNAPBOOT_CONFIG && ! grep -q '^desktop = 9' $SNAPBOOT_CONFIG"
+check "merge: comments are kept" grep -q '^# my note' "$SNAPBOOT_CONFIG"
+check "merge: an app that is not open now is kept" grep -q '^\[app ghost\]' "$SNAPBOOT_CONFIG"
+check "merge: a new window is added" grep -q '^\[app newapp\]' "$SNAPBOOT_CONFIG"
+check "merge: no entry is duplicated" test "$(grep -c '^\[app calc\]' "$SNAPBOOT_CONFIG")" = 1
+check "merge: the result is a valid config" $S check
+check "merge keeps a backup" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* | head -1)"
+check "merge into a missing file is a normal capture" bash -c "rm -f $T/conf/new.conf; $S capture --merge --output $T/conf/new.conf >/dev/null && grep -q '^\[app ' $T/conf/new.conf"
+razer
+printf '[settings]\nstartup_delay = 0\n[app off]\nenabled = no\nclass = ^x$\nmonitor = M\ndesktop = 1\n[app nomon]\nclass = ^openbot$\nmonitor = Nothing\ndesktop = 1\n[app bad]\ncommand = y\n' >"$SNAPBOOT_CONFIG"
+j=$($S apply --dry-run --json 2>/dev/null)
+check "dry run json: valid, one object per app" test "$(jq '.apps|length' <<<"$j")" = 3
+check "dry run json: disabled / warning / error" test "$(jq -r '[.apps[].status]|join(",")' <<<"$j")" = "disabled,warning,error"
+check "dry run json: placement of a warning entry" test "$(jq -r '.apps[1]|"\(.monitor) \(.desktop) \(.mode)"' <<<"$j")" = "eDP-2 1 tile"
+check "dry run json: summary and problems" test "$(jq -r '"\(.summary.errors) \(.summary.warnings) \(.problems|length)"' <<<"$j")" = "1 1 3"
+check "--json needs --dry-run" bash -c "! $S apply --json 2>/dev/null"
+check "dry run json opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
+
 echo "== language"
 check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"
 check "English by default" bash -c "SNAPBOOT_LANG=C $S uninstall | grep -q 'Nothing to uninstall'"
