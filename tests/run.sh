@@ -550,6 +550,19 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: dragging a card to another monitor and desktop moves the entry" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^monitor = .*0005C886' && sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 2'"
   check "GUI: dragging a handle resizes a floating card" bash -c "g=\$(sed -n 's/^geometry = //p' $SNAPBOOT_CONFIG); set -- \$g; test \$3 -gt 40 -a \$4 -gt 45"
   check "GUI: the drag run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  # Fran's bug: with the detail open and the name field focused, a click on another card and
+  # Delete ate a letter of the name instead of asking to remove the app.
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/del.jsonl"
+  SNAPBOOT_UI_AUTORUN="wait 600;key Return;wait 200;focus name;click browser;wait 200;key Delete;wait 300;uidump $T/del.jsonl;dialog cancel;wait 200;focus name;select notes;wait 200;key BackSpace;wait 300;uidump $T/del.jsonl;dialog cancel;wait 200;focus name;key End;key BackSpace;wait 200;uidump $T/del.jsonl;click chat;key Delete;wait 300;dialog remove;wait 300;uidump $T/del.jsonl;click mail;perform remove;wait 300;uidump $T/del.jsonl;dialog remove;wait 300;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: click on a card, then Delete asks to remove it" bash -c "sed -n 1p $T/del.jsonl | jq -e '.sel==\"browser\" and (.dialog|tostring|test(\"browser\"))'"
+  check "…and the name is not touched" bash -c "sed -n 1p $T/del.jsonl | jq -e '.field==\"browser\" and (.names|index(\"browser\"))!=null and .editing==false'"
+  check "GUI: picking a row in the list leaves the field too" bash -c "sed -n 2p $T/del.jsonl | jq -e '.sel==\"notes\" and .field==\"notes\" and .editing==false'"
+  check "GUI: inside the field, BackSpace still edits the text" bash -c "sed -n 3p $T/del.jsonl | jq -e '.field==\"note\" and .dialog==null'"
+  check "GUI: confirming removes the app from the list and the canvas" bash -c "sed -n 4p $T/del.jsonl | jq -e '(.names|index(\"chat\"))==null and .sel==\"mail\"'"
+  check "GUI: the Remove button in the footer still asks" bash -c "sed -n 5p $T/del.jsonl | jq -e '.dialog|tostring|test(\"mail\")'"
+  check "…and removes it from the file when saved" bash -c "! grep -q '^\[app mail\]' $SNAPBOOT_CONFIG && ! grep -q '^\[app chat\]' $SNAPBOOT_CONFIG && grep -q '^\[app browser\]' $SNAPBOOT_CONFIG"
+  check "GUI: the Delete run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1

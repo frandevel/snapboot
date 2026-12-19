@@ -1050,6 +1050,8 @@ if HAVE_GTK:
 
         # -- input --
         def on_click(self, gesture, n, x, y):
+            # A click on the canvas ends the editing of a field: keys go to the app again.
+            self.win.leave_field()
             for hx, hy, hw, hh, kind, data in reversed(self.hits):
                 if hx <= x <= hx + hw and hy <= y <= hy + hh:
                     if kind == "desk":
@@ -1749,6 +1751,7 @@ if HAVE_GTK:
         def on_row_selected(self, lb, row):
             if self.loading or row is None:
                 return
+            self.leave_field()
             self.select_app(row._app, from_list=True)
 
         def on_switch(self, a, state):
@@ -1856,12 +1859,24 @@ if HAVE_GTK:
             self.changed()
 
         # ---- detail panel ----
-        def open_detail(self):
+        def open_detail(self, edit_name=False):
             if self.sel is None:
                 return
             self.fill_detail()
             self.stack.set_visible_child_name("detail")
             self.update_hints()
+            if edit_name:
+                self.d["name"].grab_focus()
+                self.d["name"].select_region(0, -1)
+            else:
+                # GTK would put the focus in the first field (the name) and Delete would
+                # then edit it; the field gets it only when the user clicks on it.
+                self.leave_field()
+                GLib.idle_add(lambda: self.stack.get_visible_child_name() == "detail" and self.leave_field() and False)
+
+        def leave_field(self):
+            self.set_focus(None)
+            return False
 
         def close_detail(self):
             self.stack.set_visible_child_name("settings")
@@ -2079,9 +2094,7 @@ if HAVE_GTK:
             self.rebuild_list()
             self.select_app(c)
             self.refresh_all()
-            self.open_detail()
-            self.d["name"].grab_focus()
-            self.d["name"].select_region(0, -1)
+            self.open_detail(edit_name=True)
 
         def confirm_remove(self):
             a = self.sel
@@ -2094,6 +2107,8 @@ if HAVE_GTK:
             dlg.set_default_response("cancel")
             dlg.set_close_response("cancel")
             dlg.connect("response", lambda d, r: self.do_remove(a) if r == "remove" else None)
+            self.remove_dlg = dlg
+            dlg.connect("closed", lambda d: setattr(self, "remove_dlg", None))
             dlg.present(self)
 
         def do_remove(self, a):
@@ -2498,7 +2513,16 @@ if HAVE_GTK:
                 mods = 0
                 for m in args[1:]:
                     mods |= {"shift": Gdk.ModifierType.SHIFT_MASK, "ctrl": Gdk.ModifierType.CONTROL_MASK, "alt": Gdk.ModifierType.ALT_MASK}[m]
-                self.handle_key(args[0], mods)
+                if not self.handle_key(args[0], mods):
+                    # Not taken by the window: it goes to the focused field, as GTK would.
+                    f = self.get_focus()
+                    ed = f if isinstance(f, Gtk.Editable) else (f.get_parent() if f is not None else None)
+                    if isinstance(ed, Gtk.Editable) and args[0] in ("Delete", "BackSpace"):
+                        pos = ed.get_position()
+                        if args[0] == "Delete":
+                            ed.delete_text(pos, pos + 1)
+                        elif pos > 0:
+                            ed.delete_text(pos - 1, pos)
             elif op == "dialog":     # answer the dialog that is open
                 self.answer_dialog(args[0])
             elif op == "text":       # set a text field of the detail: text name New
@@ -2525,6 +2549,25 @@ if HAVE_GTK:
                     json.dump({"page": self.pages.get_visible_child_name(), "status": self.sys,
                                "switches": {k: [w.get_active() for w, _ in v] for k, v in self.sys_widgets.items()},
                                "sensitive": {k: [w.get_sensitive() for w, _ in v] for k, v in self.sys_widgets.items()}}, f)
+            elif op == "click":       # click NAME: a click on the app's card on the canvas
+                cv = self.canvas
+                card = next(h for h in cv.hits if h[4] == "app" and h[5].name == args[0])
+                cv.on_click(None, 1, card[0] + card[2] / 2, card[1] + card[3] / 2)
+            elif op == "select":      # select NAME: a click on the app's row in the list
+                a = next(x for x in self.cfg.apps if x.name == args[0])
+                self.listbox.select_row(self.rows[a][0])
+            elif op == "perform":     # perform ACTION: what a toolbar or footer button does
+                self.perform(args[0])
+            elif op == "focus":       # focus FIELD: as a click in a field of the detail
+                self.d[args[0]].grab_focus()
+            elif op == "uidump":      # selection, focus, open dialog and names, as JSON
+                f = self.get_focus()
+                dlg = getattr(self, "remove_dlg", None)
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"sel": self.sel.name if self.sel else None, "names": self.cfg.names(),
+                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(),
+                                         "editing": isinstance(f, Gtk.Editable) or isinstance(getattr(f, "get_parent", lambda: None)(), Gtk.Editable),
+                                         "dialog": dlg.get_heading() if dlg is not None and hasattr(dlg, "get_heading") else None}) + "\n")
             elif op == "trialdump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     json.dump(self.trial, f)
@@ -2560,17 +2603,12 @@ if HAVE_GTK:
             cv.on_drag_end(None, dx, dy)
 
         def answer_dialog(self, resp):
-            for w in iter_children(self):
-                pass
-            d = getattr(self, "_dlg", None)
-            top = Gtk.Window.list_toplevels()
-            for t in top:
-                if isinstance(t, Adw.Dialog):
-                    pass
-            # Adw.AlertDialog is not a toplevel: find it through the visible dialog
-            dlg = self.get_visible_dialog() if hasattr(self, "get_visible_dialog") else None
+            # Adw.AlertDialog is not a toplevel window: the open one is kept in remove_dlg.
+            dlg = getattr(self, "remove_dlg", None)
             if dlg is not None:
-                dlg.response(resp) if hasattr(dlg, "response") else dlg.close()
+                dlg.emit("response", resp)
+                dlg.force_close()
+                self.remove_dlg = None
 
         def screenshot(self, path):
             w, h = self.get_width(), self.get_height()
