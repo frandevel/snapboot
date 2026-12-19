@@ -61,7 +61,8 @@ as usual.
 | `menu` | Small `gum` menu in the terminal: list, add focused window, remove, test one app. |
 | `menu --gui` | The same idea without a terminal: a picker (Omarchy's menu, or `walker --dmenu`) and desktop notifications. See below. |
 | `check` / `init` / `example` | Validate the config / create the commented example / print it. |
-| `ui` | Open the visual configurator (see below). |
+| `ui [--or-menu]` | Open the visual configurator (see below). `--or-menu` (used by the launcher entry) opens `menu --gui` instead when the configurator is not installed. |
+| `status [--json]` | What is set up: the config file (and how many apps), the login line, the bar icon and the configurator. `--json` for other programs (the configurator reads it). |
 | `monitors` | Print the compositor's monitors as JSON (what the configurator draws). |
 | `install` / `uninstall` | Add / remove the login line in `autostart.lua`. |
 | `install --bar` / `uninstall --bar` | Add / remove the bar icon that opens `menu --gui`. |
@@ -90,6 +91,20 @@ installed; if you want one, add this line yourself to `~/.config/hypr/bindings.l
 ```lua
 o.bind("SUPER + ALT + S", "Snapboot", "snapboot menu --gui")
 ```
+
+## Without a terminal
+
+Nothing needs a terminal after installing the package:
+
+1. Open «Snapboot» from the application launcher. The first time, with no `snapboot.conf`, it
+   offers **Capture what is on screen** or **Start empty**.
+2. Turn on **Start at login** and, if you want it, **Icon in the bar** (on the welcome page, or
+   later in *General settings*). They run `snapboot install` / `install --bar` (and `uninstall`)
+   and show the real state, read from `snapboot status --json`.
+3. The bar menu also has **Start at login: yes/no** and **Open the configurator**.
+
+The package only installs system files (`/usr/bin`, `/usr/share`); it never edits `~/.config`.
+Those two switches are the only things that do, and only when you turn them on.
 
 ## Visual configurator
 

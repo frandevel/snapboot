@@ -348,6 +348,7 @@ BIN=$T/bin; mkdir -p "$BIN"
 cat >"$T/picker" <<'EOP'
 #!/usr/bin/env bash
 printf '%s\n' "$1" >>"$PICK_LOG"
+[[ $1 == Snapboot ]] && printf '%s\n' "${@:2}" >"$PICK_LOG.opts"
 q=$PICK_QUEUE; [[ -s $q ]] || exit 1
 head -n 1 "$q"; tail -n +2 "$q" >"$q.n"; mv "$q.n" "$q"
 EOP
@@ -402,6 +403,18 @@ check "menu: Open the configurator starts snapboot-ui" grep -q '^ui ' "$UI_LOG"
 check "…and it knows which snapboot started it" grep -q "bin=$S" "$UI_LOG"
 SNAPBOOT_UI_BIN=$T/missing gui "Open the configurator"
 check "menu: without the configurator it says so" grep -q 'not installed' "$NOTIFY_LOG"
+: >"$SNAPBOOT_AUTOSTART"; gui
+check "menu: login start shown as off" grep -qx 'Start at login: no' "$PICK_LOG.opts"
+gui "Start at login: no"
+check "menu: choosing it adds the login line" grep -qF 'snapboot install' "$SNAPBOOT_AUTOSTART"
+check "…and notifies it" grep -q 'will start at login' "$NOTIFY_LOG"
+gui
+check "menu: login start now shown as on" grep -qx 'Start at login: yes' "$PICK_LOG.opts"
+gui "Start at login: yes"
+check "menu: choosing it again removes the line" bash -c "! grep -qF 'snapboot install' $SNAPBOOT_AUTOSTART"
+check "menu: Spanish label for login start" bash -c ": >$PICK_QUEUE; SNAPBOOT_LANG=es $S menu --gui; grep -qx 'Arrancar al iniciar sesión: no' $PICK_LOG.opts"
+: >"$PICK_QUEUE"; SNAPBOOT_UI_BIN=$T/missing $S ui --or-menu; rc=$?
+check "ui --or-menu without the configurator opens the menu" bash -c "test $rc = 0 && grep -q 'Open the configurator' $PICK_LOG.opts"
 unset SNAPBOOT_PICKER SNAPBOOT_NOTIFY
 
 echo "== bar icon"
@@ -500,7 +513,20 @@ check "ui without snapboot-ui: clear error" bash -c "SNAPBOOT_UI_BIN=$T/none $S 
 printf '#!/usr/bin/env bash\necho "ran $* bin=$SNAPBOOT_BIN" >"$UI_LOG"\n' >"$T/fake-ui2"; chmod +x "$T/fake-ui2"
 : >"$UI_LOG"; SNAPBOOT_UI_BIN=$T/fake-ui2 $S ui --x
 check "ui starts snapboot-ui and passes the snapboot path" grep -q "ran --x bin=$S" "$UI_LOG"
-check "launcher entry runs 'snapboot ui' and names an icon that ships" bash -c "grep -qx 'Exec=snapboot ui' $AQUI/data/io.github.frandevel.snapboot.desktop && test -f $AQUI/data/icons/hicolor/scalable/apps/snapboot.svg && test -f $AQUI/data/icons/hicolor/symbolic/apps/snapboot-symbolic.svg"
+rm -f "$SNAPBOOT_CONFIG"
+check "status --json: config, login start, bar and configurator" bash -c "$S status --json | jq -e '.config.exists==false and .autostart.installed==false and .bar.installed==false and (.ui|has(\"installed\")) and (.version|length>0)'"
+cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
+check "status --json counts the apps" bash -c "$S status --json | jq -e '.config.exists and .config.apps==8 and .config.enabled==7'"
+$S install >/dev/null
+check "status --json sees the login line" bash -c "$S status --json | jq -e '.autostart.installed and .autostart.file==\"$SNAPBOOT_AUTOSTART\"'"
+$S uninstall >/dev/null
+check "…and its removal" bash -c "$S status --json | jq -e '.autostart.installed==false'"
+check "status --json: no bar found is null" bash -c "$S status --json | jq -e '.bar.kind==null'"
+SNAPBOOT_BAR=shell $S install --bar >/dev/null 2>&1
+check "status --json sees the bar icon" bash -c "SNAPBOOT_BAR=shell $S status --json | jq -e '.bar.kind==\"shell\" and .bar.installed'"
+SNAPBOOT_BAR=shell $S uninstall --bar >/dev/null 2>&1
+check "status in words, in Spanish" bash -c "SNAPBOOT_LANG=es $S status | grep -q '^Arrancar al iniciar sesión: no'"
+check "launcher entry runs 'snapboot ui --or-menu' and names an icon that ships" bash -c "grep -qx 'Exec=snapboot ui --or-menu' $AQUI/data/io.github.frandevel.snapboot.desktop && test -f $AQUI/data/icons/hicolor/scalable/apps/snapboot.svg && test -f $AQUI/data/icons/hicolor/symbolic/apps/snapboot-symbolic.svg"
 check "one package: PKGBUILDs install the UI, entry and icons and depend on GTK" bash -c "for f in $AQUI/packaging/arch/PKGBUILD $AQUI/packaging/arch/PKGBUILD-git; do grep -q 'usr/bin/snapboot-ui' \$f && grep -q 'usr/share/applications' \$f && grep -q 'usr/share/icons' \$f && grep -q \"^depends=.*\|^         'python'\" \$f && grep -q \"'python-gobject' 'python-cairo' 'gtk4' 'libadwaita'\" \$f && ! grep -q 'optdepends=.*gobject' \$f || exit 1; done"
 check "install.sh installs UI, launcher entry and icons" bash -c "p=\$(mktemp -d); PREFIX=\$p bash $AQUI/install.sh >/dev/null && test -x \$p/bin/snapboot-ui && test -f \$p/share/applications/io.github.frandevel.snapboot.desktop && test -f \$p/share/icons/hicolor/scalable/apps/snapboot.svg; r=\$?; rm -rf \$p; exit \$r"
 mout=$(python3 -I "$AQUI/tests/ui-model.py" 2>&1 | grep -v libEGL)
@@ -524,6 +550,16 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: dragging a card to another monitor and desktop moves the entry" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^monitor = .*0005C886' && sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 2'"
   check "GUI: dragging a handle resizes a floating card" bash -c "g=\$(sed -n 's/^geometry = //p' $SNAPBOOT_CONFIG); set -- \$g; test \$3 -gt 40 -a \$4 -gt 45"
   check "GUI: the drag run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
+  SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: first run without a config shows the welcome" jq -e '.page=="welcome" and .switches.autostart==[false,false]' "$T/sys1.json"
+  check "GUI: the login switch adds the login line" grep -qF 'snapboot install' "$SNAPBOOT_AUTOSTART"
+  check "GUI: the bar switch installs the bar icon" test -f "$XDG_CONFIG_HOME/omarchy/plugins/snapboot.menu/manifest.json"
+  check "GUI: switches show the real state afterwards" jq -e '.switches.autostart==[true,true] and .switches.bar==[true,true] and .status.autostart.installed' "$T/sys2.json"
+  check "GUI: Start empty creates the config and opens the editor" bash -c "jq -e '.page==\"main\"' $T/sys2.json && grep -q '^\[settings\]' $SNAPBOOT_CONFIG"
+  check "GUI: the welcome run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  SNAPBOOT_BAR=shell $S uninstall --bar >/dev/null 2>&1; $S uninstall >/dev/null 2>&1
   unset SNAPBOOT_BIN GSK_RENDERER LIBGL_ALWAYS_SOFTWARE
 else
   echo "  (skipped: needs xvfb-run and python-gobject with GTK 4 and libadwaita)"

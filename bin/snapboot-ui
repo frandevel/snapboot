@@ -125,6 +125,27 @@ ES = {
     "Config problems": "Problemas de la configuración",
     "The file changed on disk": "El fichero ha cambiado en disco",
     "no desktop": "sin escritorio",
+    "SESSION AND BAR": "SESIÓN Y BARRA",
+    "Start at login": "Arrancar al iniciar sesión",
+    "Icon in the bar": "Icono en la barra",
+    "Checking…": "Comprobando…",
+    "Cannot read the state (snapboot status).": "No se puede leer el estado (snapboot status).",
+    "Line in %s": "Línea en %s",
+    "Adds one line to %s": "Añade una línea a %s",
+    "No supported window manager.": "No hay un gestor de ventanas compatible.",
+    "Omarchy bar": "barra de Omarchy",
+    "Shown in the %s; it opens the menu.": "Está en la %s; abre el menú.",
+    "Adds an icon to the %s.": "Añade un icono a la %s.",
+    "No Omarchy bar or Waybar found.": "No se encuentra la barra de Omarchy ni Waybar.",
+    "Failed": "Ha fallado",
+    "Welcome to Snapboot": "Bienvenido a Snapboot",
+    "Snapboot opens your apps at login and puts each one on its monitor and desktop. There is no configuration yet: how do you want to start?":
+        "Snapboot abre tus apps al iniciar sesión y pone cada una en su monitor y escritorio. Aún no hay configuración: ¿cómo quieres empezar?",
+    "Start empty": "Empezar vacío",
+    "Capture: open your apps where you want them first; every window on screen is saved.":
+        "Capturar: antes deja tus apps donde las quieras; se guardan todas las ventanas de la pantalla.",
+    "Snapboot: the apps to open at login and where each one goes.": "Snapboot: las apps que se abren al iniciar sesión y dónde va cada una.",
+    "Edit it with «snapboot ui»; «snapboot example» shows every option.": "Edítalo con «snapboot ui»; «snapboot example» muestra todas las opciones.",
 }
 _lang = os.environ.get("SNAPBOOT_LANG") or os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "en"
 LANG = "es" if _lang.lower().startswith("es") else "en"
@@ -506,6 +527,7 @@ headerbar windowtitle, headerbar label { color: %(text)s; }
 .snap-toolbar { padding: 8px 14px; border-bottom: 1px solid %(line)s; }
 .snap-left { background: %(bg)s; border-right: 1px solid %(line)s; }
 .snap-right { background: %(bg)s; border-left: 1px solid %(line)s; }
+.snap-card { background: %(panel)s; border: 1px solid %(line)s; border-radius: 10px; padding: 14px 18px; }
 .snap-section { color: %(muted)s; font-size: 9pt; letter-spacing: 2px; }
 .snap-muted { color: %(muted)s; }
 .snap-dim { color: %(dim)s; }
@@ -1049,6 +1071,10 @@ if HAVE_GTK:
                     pass
             self.set_default_size(w, h)
             self.path = config_path()
+            self.first_run = not os.path.exists(self.path)
+            self.sys = None          # 'snapboot status --json', read in the background
+            self.sys_widgets = {"autostart": [], "bar": []}
+            self.sys_busy = False
             self.cfg = Config(self.read_file())
             self.saved_text = self.cfg.dump()
             self.mons = read_monitors()
@@ -1071,6 +1097,7 @@ if HAVE_GTK:
             kc.connect("key-pressed", self.on_key_pressed)
             self.add_controller(kc)
             GLib.idle_add(lambda: self.set_focus(None) or False)
+            self.refresh_system()
             if os.environ.get("SNAPBOOT_UI_AUTORUN"):
                 GLib.timeout_add(700, self.autorun_start)
 
@@ -1153,7 +1180,12 @@ if HAVE_GTK:
             self.toasts = Adw.ToastOverlay()
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             root.add_css_class("snap-root")
-            self.toasts.set_child(root)
+            self.pages = Gtk.Stack()
+            self.pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+            self.pages.add_named(root, "main")
+            self.pages.add_named(self.build_welcome(), "welcome")
+            self.pages.set_visible_child_name("welcome" if self.first_run else "main")
+            self.toasts.set_child(self.pages)
             self.set_child(self.toasts)
             # header bar
             hb = Gtk.HeaderBar()
@@ -1355,6 +1387,11 @@ if HAVE_GTK:
             note.add_css_class("snap-small")
             note.set_margin_top(12)
             box.append(note)
+            sl = section_label(T("SESSION AND BAR"))
+            sl.set_margin_top(22)
+            sl.set_margin_bottom(6)
+            box.append(sl)
+            box.append(self.build_system_box())
             ml = section_label(T("DETECTED MONITORS"))
             ml.set_margin_top(24)
             ml.set_margin_bottom(10)
@@ -1372,6 +1409,161 @@ if HAVE_GTK:
             tip.set_margin_bottom(14)
             box.append(tip)
             return box
+
+        # ---- login start and bar icon (same switches on the welcome page) ----
+        def build_system_box(self):
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            for kind, title in (("autostart", T("Start at login")), ("bar", T("Icon in the bar"))):
+                r = Gtk.Box(spacing=10)
+                lab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
+                t1 = Gtk.Label(label=title, xalign=0)
+                lab.append(t1)
+                note = Gtk.Label(label=T("Checking…"), xalign=0, wrap=True)
+                note.add_css_class("snap-muted")
+                note.add_css_class("snap-small")
+                lab.append(note)
+                r.append(lab)
+                sw = Gtk.Switch(valign=Gtk.Align.CENTER)
+                sw.set_sensitive(False)
+                sw.connect("state-set", self.on_system_switch, kind)
+                r.append(sw)
+                r.set_margin_bottom(6)
+                box.append(r)
+                self.sys_widgets[kind].append((sw, note))
+            return box
+
+        def refresh_system(self, after=None):
+            def work():
+                rc, out, _ = run_cli(["status", "--json"], timeout=30)
+                try:
+                    st = json.loads(out) if rc == 0 else None
+                except ValueError:
+                    st = None
+                GLib.idle_add(finish, st)
+
+            def finish(st):
+                self.sys = st
+                self.show_system()
+                if after:
+                    after()
+                return False
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+
+        def show_system(self):
+            st = self.sys or {}
+            home = os.path.expanduser("~")
+            auto, bar = st.get("autostart") or {}, st.get("bar") or {}
+            for kind, d in (("autostart", auto), ("bar", bar)):
+                on = bool(d.get("installed"))
+                if not st:
+                    ok, note = False, T("Cannot read the state (snapboot status).")
+                elif kind == "autostart":
+                    ok = bool(d.get("file"))
+                    f = (d.get("file") or "").replace(home, "~")
+                    note = (T("Line in %s", f) if on else T("Adds one line to %s", f)) if ok else T("No supported window manager.")
+                else:
+                    ok = bool(d.get("kind"))
+                    where = {"shell": T("Omarchy bar"), "waybar": "Waybar"}.get(d.get("kind"), "")
+                    note = (T("Shown in the %s; it opens the menu.", where) if on else T("Adds an icon to the %s.", where)) if ok else T("No Omarchy bar or Waybar found.")
+                for sw, lbl in self.sys_widgets[kind]:
+                    self.loading_sys = True
+                    sw.set_active(on)
+                    sw.set_state(on)
+                    self.loading_sys = False
+                    sw.set_sensitive(ok and not self.sys_busy)
+                    lbl.set_label(note)
+
+        def on_system_switch(self, sw, want, kind):
+            if getattr(self, "loading_sys", False):
+                return False
+            if self.sys_busy:
+                return True
+            args = ["install" if want else "uninstall"] + (["--bar"] if kind == "bar" else [])
+            self.sys_busy = True
+            for w, _ in self.sys_widgets["autostart"] + self.sys_widgets["bar"]:
+                w.set_sensitive(False)
+
+            def work():
+                res = run_cli(args, timeout=60)
+                GLib.idle_add(finish, res)
+
+            def finish(res):
+                rc, out, err = res
+                lines = [l for l in (out + "\n" + err).strip().splitlines() if l.strip()]
+                self.toast((lines[-1] if lines else T("Done.")) if rc == 0 else T("Failed") + ": " + (lines[-1] if lines else str(rc)))
+                self.sys_busy = False
+                self.refresh_system()      # show the real state, whatever happened
+                return False
+            import threading
+            threading.Thread(target=work, daemon=True).start()
+            return True                   # the switch moves when the real state comes back
+
+        # ---- first run: no snapboot.conf yet ----
+        def build_welcome(self):
+            outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER, spacing=14)
+            outer.add_css_class("snap-root")
+            outer.set_size_request(560, -1)
+            img = Gtk.Image.new_from_icon_name("snapboot")
+            img.set_pixel_size(96)
+            outer.append(img)
+            t = Gtk.Label(label=T("Welcome to Snapboot"))
+            t.add_css_class("title-1")
+            outer.append(t)
+            sub = Gtk.Label(label=T("Snapboot opens your apps at login and puts each one on its monitor and desktop. There is no configuration yet: how do you want to start?"), wrap=True, justify=Gtk.Justification.CENTER)
+            sub.set_max_width_chars(60)
+            sub.add_css_class("snap-muted")
+            outer.append(sub)
+            btns = Gtk.Box(spacing=12, halign=Gtk.Align.CENTER)
+            btns.set_margin_top(10)
+            self.w_capture = Gtk.Button(label=T("Capture what is on screen"))
+            self.w_capture.add_css_class("snap-primary")
+            self.w_capture.add_css_class("pill")
+            self.w_capture.connect("clicked", lambda b: self.welcome_capture())
+            self.w_empty = Gtk.Button(label=T("Start empty"))
+            self.w_empty.add_css_class("pill")
+            self.w_empty.connect("clicked", lambda b: self.welcome_empty())
+            btns.append(self.w_capture)
+            btns.append(self.w_empty)
+            outer.append(btns)
+            hint = Gtk.Label(label=T("Capture: open your apps where you want them first; every window on screen is saved."), wrap=True, justify=Gtk.Justification.CENTER)
+            hint.set_max_width_chars(60)
+            hint.add_css_class("snap-muted")
+            hint.add_css_class("snap-small")
+            outer.append(hint)
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            card.add_css_class("snap-card")
+            card.set_margin_top(18)
+            card.append(self.build_system_box())
+            outer.append(card)
+            return outer
+
+        def welcome_done(self):
+            self.first_run = False
+            self.pages.set_visible_child_name("main")
+            GLib.idle_add(lambda: self.set_focus(None) or False)
+
+        def welcome_capture(self):
+            def done(rc, out, err):
+                if rc != 0 or not os.path.exists(self.path):
+                    self.toast(T("Capture failed") + ": " + ((err or out).strip().splitlines() or [""])[-1])
+                    return
+                self.reload()
+                self.welcome_done()
+                self.toast((out.strip().splitlines() or [T("Done.")])[0])
+            self.run_async(T("Capturing…"), ["capture"], {}, done)
+
+        def welcome_empty(self):
+            text = "# " + T("Snapboot: the apps to open at login and where each one goes.") + "\n" \
+                   "# " + T("Edit it with «snapboot ui»; «snapboot example» shows every option.") + "\n\n[settings]\n"
+            try:
+                save_text(self.path, text)
+            except OSError as e:
+                self.toast(T("Cannot save: %s", e))
+                return
+            self.reload()
+            self.welcome_done()
+            self.toast(T("Saved to %s", self.path))
 
         def build_detail(self):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -2204,6 +2396,8 @@ if HAVE_GTK:
             return self.handle_key(Gdk.keyval_name(keyval) or "", state)
 
         def handle_key(self, name, state):
+            if self.pages.get_visible_child_name() == "welcome":
+                return False
             ctl = bool(state & Gdk.ModifierType.CONTROL_MASK)
             alt = bool(state & Gdk.ModifierType.ALT_MASK)
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
@@ -2320,6 +2514,17 @@ if HAVE_GTK:
                 self.autodrag(args[0], args[1], int(args[2]), args[3] if len(args) > 3 else "all")
             elif op == "resize":     # resize NAME DIR DX DY (pixels on the canvas)
                 self.autoresize(args[0], args[1], float(args[2]), float(args[3]))
+            elif op == "welcome":     # welcome capture|empty
+                (self.welcome_capture if args[0] == "capture" else self.welcome_empty)()
+            elif op == "switch":      # switch autostart|bar on|off  (as a click on the first one)
+                sw = self.sys_widgets[args[0]][0][0]
+                if sw.get_sensitive():
+                    sw.emit("state-set", args[1] == "on")
+            elif op == "sysdump":     # page and switch states, as JSON
+                with open(args[0], "w", encoding="utf-8") as f:
+                    json.dump({"page": self.pages.get_visible_child_name(), "status": self.sys,
+                               "switches": {k: [w.get_active() for w, _ in v] for k, v in self.sys_widgets.items()},
+                               "sensitive": {k: [w.get_sensitive() for w, _ in v] for k, v in self.sys_widgets.items()}}, f)
             elif op == "trialdump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     json.dump(self.trial, f)
@@ -2391,6 +2596,10 @@ if HAVE_GTK:
 
         def do_activate(self):
             Gtk.Window.set_default_icon_name("snapboot")
+            # Run from the source tree: use its icons (installed copies are found by the theme).
+            src_icons = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "icons")
+            if os.path.isdir(src_icons):
+                Gtk.IconTheme.get_for_display(Gdk.Display.get_default()).add_search_path(src_icons)
             Adw.StyleManager.get_default().set_color_scheme(Adw.ColorScheme.FORCE_DARK)
             prov = Gtk.CssProvider()
             prov.load_from_string(CSS)

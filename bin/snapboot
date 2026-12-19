@@ -77,6 +77,18 @@ declare -A ES=(
   ["Remove app"]="Quitar app"
   ["Edit configuration"]="Editar configuración"
   ["Open the configurator"]="Abrir configurador"
+  ["Start at login: yes"]="Arrancar al iniciar sesión: sí"
+  ["Start at login: no"]="Arrancar al iniciar sesión: no"
+  ["Snapboot will start at login."]="Snapboot arrancará al iniciar sesión."
+  ["Snapboot will not start at login."]="Snapboot ya no arrancará al iniciar sesión."
+  ["yes"]="sí"
+  ["no"]="no"
+  ["Config: %s (%s)\n"]="Configuración: %s (%s)\n"
+  ["%d apps, %d enabled"]="%d apps, %d activas"
+  ["not created yet"]="aún no creada"
+  ["Start at login: %s\n"]="Arrancar al iniciar sesión: %s\n"
+  ["Bar icon: %s\n"]="Icono en la barra: %s\n"
+  ["Configurator: %s\n"]="Configurador: %s\n"
   ["The configurator is not installed. It needs python-gobject, gtk4 and libadwaita."]="El configurador no está instalado. Necesita python-gobject, gtk4 y libadwaita."
   ["View log"]="Ver registro"
   ["Yes, replace it"]="Sí, reemplazar"
@@ -894,6 +906,43 @@ bar_waybar_uninstall() {
   else t "Nothing to uninstall in %s\n" "$f"; fi
 }
 
+bar_installed() {
+  case $(bar_kind) in
+    shell) [[ -f $(bar_shell_dir)/manifest.json ]] && grep -q "\"$BAR_ID\"" "$(bar_shell_dir)/manifest.json" ;;
+    waybar) [[ -f $(bar_waybar_conf) ]] && grep -qF -- "$BAR_TAG" "$(bar_waybar_conf)" ;;
+    *) return 1 ;;
+  esac
+}
+autostart_installed() { backend_load nodetect >/dev/null 2>&1 && wm_autostart_installed; }
+
+# ------------------------------------------------------------------- status ---
+# What is set up for this user: config, login line, bar icon, configurator.
+cmd_status() {
+  local json=0; [[ ${1:-} == --json ]] && { json=1; shift; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
+  local exists=false apps=0 enabled=0 auto=false afile="" kind bar=false ui uipath
+  if [[ -r $CONF ]]; then
+    exists=true
+    apps=$(conf_json 2>/dev/null | jq '.apps|length' 2>/dev/null) || apps=0
+    enabled=$(conf_json 2>/dev/null | jq '[.apps[]|select((.enabled // "yes"|ascii_downcase) != "no")]|length' 2>/dev/null) || enabled=0
+  fi
+  if backend_load nodetect >/dev/null 2>&1; then afile=$(wm_autostart_file); wm_autostart_installed && auto=true; fi
+  kind=$(bar_kind); bar_installed && bar=true
+  uipath=$(cmd_ui_path) || true; ui=false; [[ -n $uipath ]] && ui=true
+  if [[ $json == 1 ]]; then
+    jq -n --arg v "$VERSION" --arg c "$CONF" --argjson e "$exists" --argjson a "${apps:-0}" --argjson n "${enabled:-0}" \
+      --argjson au "$auto" --arg af "$afile" --arg bk "$kind" --argjson b "$bar" --argjson u "$ui" --arg up "$uipath" \
+      '{version:$v, config:{path:$c, exists:$e, apps:$a, enabled:$n}, autostart:{installed:$au, file:$af},
+        bar:{kind:(if $bk=="" then null else $bk end), installed:$b}, ui:{installed:$u, path:(if $up=="" then null else $up end)}}'
+    return 0
+  fi
+  local yes no; yes=$(t "yes"); no=$(t "no")
+  t "Config: %s (%s)\n" "$CONF" "$([[ $exists == true ]] && t "%d apps, %d enabled" "$apps" "$enabled" || t "not created yet")"
+  t "Start at login: %s\n" "$([[ $auto == true ]] && echo "$yes" || echo "$no")"
+  t "Bar icon: %s\n" "$([[ $bar == true ]] && echo "$yes" || echo "$no")"
+  t "Configurator: %s\n" "$([[ $ui == true ]] && echo "$yes" || echo "$no")"
+}
+
 # ----------------------------------------------------------------- GUI menu ---
 # No terminal: a picker (Omarchy's own menu, or walker) and desktop notifications.
 gui_pick() {  # PROMPT OPTION... -> chosen label on stdout, status 1 on cancel
@@ -914,6 +963,7 @@ gui_edit() {
   else gui_notify "$(t "No editor found. The file is %s" "$1")"; fi
 }
 # Run a command in a subshell (so die() cannot close the menu) and tell the result.
+gui_quiet() { "$@" >/dev/null; }
 gui_run() {  # OK_TEXT command args...
   local ok=$1 out rc; shift
   out=$("$@" 2>&1) && rc=0 || rc=$?
@@ -929,13 +979,14 @@ gui_dry() {
   gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log." "$n_start" "$n_place")"
 }
 cmd_menu_gui() {
-  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_ui o_yes o_no sel s names
+  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_ui o_auto o_yes o_no sel s names
   o_cap=$(t "Capture current screen"); o_dry=$(t "Dry run (open nothing)"); o_apply=$(t "Apply now")
   o_add=$(t "Add active window"); o_rm=$(t "Remove app"); o_edit=$(t "Edit configuration"); o_log=$(t "View log")
   o_ui=$(t "Open the configurator")
+  if autostart_installed; then o_auto=$(t "Start at login: yes"); else o_auto=$(t "Start at login: no"); fi
   o_yes=$(t "Yes, replace it"); o_no=$(t "No")
   [[ -e $CONF ]] || cmd_init >/dev/null 2>&1 || true
-  sel=$(gui_pick "Snapboot" "$o_ui" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
+  sel=$(gui_pick "Snapboot" "$o_ui" "$o_auto" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
   case $sel in
     "$o_cap")
       s=$(gui_pick "$(t "Replace the configuration with what is on screen now? (a backup is kept)")" "$o_yes" "$o_no") || return 0
@@ -945,6 +996,10 @@ cmd_menu_gui() {
     "$o_ui")
       if (cmd_ui_path >/dev/null 2>&1); then setsid -f "$(snapboot_bin)" ui >/dev/null 2>&1 </dev/null
       else gui_notify "$(t "The configurator is not installed. It needs python-gobject, gtk4 and libadwaita.")"; fi ;;
+    "$o_auto")
+      # Only errors (stderr) replace the short text in the notification.
+      if autostart_installed; then gui_run "$(t "Snapboot will not start at login.")" gui_quiet cmd_uninstall
+      else gui_run "$(t "Snapboot will start at login.")" gui_quiet cmd_install; fi ;;
     "$o_dry") gui_dry ;;
     "$o_apply") gui_run "$(t "Applied.")" cmd_apply ;;
     "$o_add") gui_run "$(t "Added.")" cmd_add ;;
@@ -994,8 +1049,11 @@ cmd_ui_path() {
   [[ -n $ui ]] && printf '%s\n' "$ui"
 }
 cmd_ui() {
-  local ui
+  local ui menu=0
+  [[ ${1:-} == --or-menu ]] && { menu=1; shift; }
   ui=$(cmd_ui_path) || true
+  # The launcher entry uses --or-menu: without the configurator it opens the bar menu.
+  [[ -z $ui && $menu == 1 ]] && { cmd_menu_gui; return; }
   [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
   SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
 }
@@ -1017,7 +1075,9 @@ snapboot $VERSION - open your apps at login and place each window.
   snapboot import [FILE] [--stdout]
                                   convert Omarchy's escritorios.conf
   snapboot menu [--gui]           interactive menu (gum); --gui: no terminal, for a bar icon or key
-  snapboot ui                     visual configurator (separate program, GTK 4)
+  snapboot ui [--or-menu]         visual configurator (separate program, GTK 4);
+                                  --or-menu: open the GUI menu when it is not installed
+  snapboot status [--json]        what is set up: configuration, login start, bar icon, configurator
   snapboot monitors               print the connected monitors as JSON
   snapboot init                   create an example configuration
   snapboot install | uninstall    add / remove the login autostart line (Hyprland: ~/.config/hypr/autostart.lua)
@@ -1039,6 +1099,7 @@ main() {
     list|ls) cmd_list ;;
     monitors) wm_env; monitors_json ;;
     ui) cmd_ui "$@" ;;
+    status) cmd_status "$@" ;;
     import) cmd_import "$@" ;;
     menu) cmd_menu "$@" ;;
     init) cmd_init ;;

@@ -107,6 +107,9 @@ wm_autostart_install() {
   { echo "$MARK_BEGIN"; printf 'o.exec_on_start(%s)\n' "\"$1 apply\""; echo "$MARK_END"; } >>"$AUTOSTART"
   t "Installed: autostart line added to %s\n" "$AUTOSTART"
 }
+# wm_autostart_file / wm_autostart_installed: where the login line goes and whether it is there.
+wm_autostart_file() { echo "$AUTOSTART"; }
+wm_autostart_installed() { [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; }
 wm_autostart_uninstall() {
   if [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then
     cp -f "$AUTOSTART" "$AUTOSTART.snapboot-bak"
