@@ -637,7 +637,7 @@ echo "== version and changelog"
 ver=$(sed -n 's/^VERSION=\([^ #]*\).*/\1/p' "$AQUI/bin/snapboot" | head -1)
 pkgver=$(sed -n 's/^pkgver=\([^ #]*\).*/\1/p' "$AQUI/packaging/arch/PKGBUILD" | head -1)
 check "VERSION in bin/snapboot is set" test -n "$ver"
-check "pkgver in PKGBUILD matches VERSION (beta suffix aside)" test -n "$pkgver" -a "${pkgver%%beta*}" = "$ver"
+check "pkgver in PKGBUILD is exactly VERSION" test -n "$pkgver" -a "$pkgver" = "$ver"
 check "CHANGELOG.md has an «Unreleased» section" grep -qx '## \[Unreleased\]' "$AQUI/CHANGELOG.md"
 
 echo "== language"

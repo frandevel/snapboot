@@ -322,13 +322,15 @@ It also shows `single`, `title`, `timeout`, a floating split and the `fallback` 
 ## Versions
 
 Snapboot uses [semantic versioning](https://semver.org/), applied **per release, not per
-commit**. While the version is below 1.0: a new feature raises the second number
-(0.1.0 → 0.2.0) and a fix raises the third (0.1.0 → 0.1.1). Betas carry `-beta.N`
-(the first release will be `v0.1.0-beta.1`). What changed in each release is in
-[CHANGELOG.md](CHANGELOG.md); unreleased work is listed under «Unreleased».
+commit**. Every release has a normal MAJOR.MINOR.PATCH number; there are no `-beta` or `-rc`
+suffixes. Whether a release is beta or stable depends on the channel it is published in,
+not on its number. While the version is below 1.0: a new feature raises the second number
+(0.1.0 → 0.2.0) and a fix raises the third (0.1.0 → 0.1.1). The first release will be
+`v0.1.0`. What changed in each release is in [CHANGELOG.md](CHANGELOG.md); unreleased work is
+listed under «Unreleased».
 
-The version lives in `VERSION` at the top of `bin/snapboot`. The tests check that it matches
-`pkgver` in `packaging/arch/PKGBUILD` (a `beta` suffix aside: `0.1.0beta1` is `0.1.0-beta.1`).
+The version lives in `VERSION` at the top of `bin/snapboot`. The tests check that it is
+exactly equal to `pkgver` in `packaging/arch/PKGBUILD`.
 
 ## Tests
 
