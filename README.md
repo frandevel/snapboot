@@ -1,5 +1,7 @@
 # Snapboot: declarative startup layout for Omarchy (Hyprland)
 
+![Snapboot](docs/img/snapboot-cabecera-en.png)
+
 A **declarative startup layout for Omarchy (Hyprland)**. Today only Omarchy / Hyprland is
 supported. You write down (or capture once, then edit) what you
 want: "Chrome on the Dell, desktop 2, tiled; the calculator floating at the right". At
