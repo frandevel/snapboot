@@ -55,6 +55,37 @@ declare -A ES=(
   ["No window has the focus."]="Ninguna ventana tiene el foco."
   ["Another snapboot is already running."]="Ya hay otro snapboot en marcha."
   ["Cannot resolve the monitor of workspace %s"]="No se puede saber el monitor del escritorio %s"
+  ["No supported bar found (needs the Omarchy shell or Waybar)."]="No hay una barra compatible (hace falta el shell de Omarchy o Waybar)."
+  ["Nothing to uninstall: no supported bar found.\n"]="Nada que desinstalar: no hay una barra compatible.\n"
+  ["Bar icon installed in %s\n"]="Icono de barra instalado en %s\n"
+  ["Bar icon enabled.\n"]="Icono de barra activado.\n"
+  ["Could not enable it from here: run  omarchy-plugin-enable %s\n"]="No se ha podido activar desde aquí: ejecuta  omarchy-plugin-enable %s\n"
+  ["The Omarchy shell is not running: log in again, or run  omarchy-plugin-enable %s\n"]="El shell de Omarchy no está en marcha: vuelve a entrar en la sesión o ejecuta  omarchy-plugin-enable %s\n"
+  ["Bar icon removed from %s\n"]="Icono de barra quitado de %s\n"
+  ["Bar icon added to %s\n"]="Icono de barra añadido a %s\n"
+  ["Cannot edit %s: it does not exist or is not writable."]="No se puede editar %s: no existe o no se puede escribir."
+  ["%s has a layout I cannot edit safely; nothing was changed. Add a custom module that runs: %s menu --gui"]="%s tiene una estructura que no puedo editar con seguridad; no se ha cambiado nada. Añade un módulo propio que ejecute: %s menu --gui"
+  ["The path %s has characters the bar widget cannot hold."]="La ruta %s tiene caracteres que el icono de barra no admite."
+  ["No menu program found (needs omarchy-menu-select or walker)."]="No hay programa de menús (hace falta omarchy-menu-select o walker)."
+  ["No editor found. The file is %s"]="No hay editor. El fichero es %s"
+  ["Failed: %s"]="Ha fallado: %s"
+  ["Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log."]="Ensayo: se abrirían %d app(s) y se colocarían %d ventana(s). No se ha abierto nada. Detalle: Ver registro."
+  ["Capture current screen"]="Capturar pantalla actual"
+  ["Dry run (open nothing)"]="Ensayo (sin abrir nada)"
+  ["Apply now"]="Aplicar ahora"
+  ["Add active window"]="Añadir ventana activa"
+  ["Remove app"]="Quitar app"
+  ["Edit configuration"]="Editar configuración"
+  ["View log"]="Ver registro"
+  ["Yes, replace it"]="Sí, reemplazar"
+  ["No"]="No"
+  ["Replace the configuration with what is on screen now? (a backup is kept)"]="¿Reemplazar la configuración con lo que hay en pantalla? (se guarda copia)"
+  ["Captured."]="Capturado."
+  ["Applied."]="Aplicado."
+  ["Added."]="Añadida."
+  ["Removed."]="Quitada."
+  ["The log is empty."]="El registro está vacío."
+  ["Already installed in %s\n"]="Ya está instalado en %s\n"
   ["Unknown command: %s"]="Orden desconocida: %s"
   ["%d problem(s) in %s"]="%d problema(s) en %s"
 )
@@ -347,8 +378,24 @@ app_block() {
 }
 
 # Windows worth saving: mapped, visible, on a regular workspace.
-capturable() { jq -c --arg skip "${1:-}" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
-                 and ($skip == "" or (.class|test($skip)|not))) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
+capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+                 and ($skip == "" or (.class|test($skip)|not)) and ($self == "" or .address != $self)) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
+
+# The window this command was launched from (usually the terminal): the client whose
+# process is the nearest ancestor of this one. Walks /proc/PID/stat up to PID 1, so a
+# tmux or a shell in between does not matter. Prints its address, or nothing when the
+# command did not come from a window (the bar menu, the login autostart).
+self_window() {
+  local clients=$1 pid=${SNAPBOOT_SELF_PID:-$$} st addr n=0
+  while [[ $pid =~ ^[0-9]+$ && $pid -gt 1 && $n -lt 64 ]]; do
+    addr=$(jq -r --argjson p "$pid" '[.[]|select(.pid==$p)]|first|.address // empty' <<<"$clients")
+    [[ -n $addr ]] && { echo "$addr"; return 0; }
+    [[ -r $PROC/$pid/stat ]] || return 0
+    st=$(<"$PROC/$pid/stat") || return 0
+    st=${st##*) }; set -- $st; pid=${2:-}; n=$((n+1))      # fields after the name: state ppid …
+  done
+  return 0
+}
 
 example_conf() {
   cat <<'EOF'
@@ -423,13 +470,15 @@ EOF
 write_conf_header() { example_conf | sed -n '1,/^# Command prefix/p;/^launcher =/p' ; }
 
 cmd_capture() {
-  local out=$CONF stdout=0 skip="" a
+  local out=$CONF stdout=0 skip="" a keep=0
   while [[ $# -gt 0 ]]; do case $1 in
-    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;;
+    --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;; --keep-self) keep=1 ;;
     *) die "Unknown command: %s" "$1" ;; esac; shift; done
   wm_env
-  local mons cls list n=0 i name cl how
-  mons=$(monitors_json); cls=$(clients_json | capturable "$skip")
+  local mons cls list n=0 i name cl how all self=""
+  mons=$(monitors_json); all=$(clients_json)
+  [[ $keep == 1 ]] || self=$(self_window "$all")   # not the terminal this was typed in
+  cls=$(capturable "$skip" "$self" <<<"$all")
   declare -A seen_slug=() seen_class=() ; CLASS_COUNT=()
   while IFS= read -r c; do CLASS_COUNT[$c]=$(( ${CLASS_COUNT[$c]:-0} + 1 )); done < <(jq -r '.[].class' <<<"$cls")
   local body="" settings=""
@@ -464,12 +513,15 @@ cmd_init() {
 
 # Add the focused window (or the previous one, or one after a delay) to the config.
 cmd_add() {
-  local delay=0 prev=0 a
-  while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
+  local delay=0 prev=0 a keep=0
+  while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; --keep-self) keep=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
   wm_env
   [[ $delay -gt 0 ]] && sleep "$delay"
   local cl
-  if [[ $prev == 1 ]]; then cl=$(clients_json | jq -c '[.[]|select(.focusHistoryID==1)]|first // empty')
+  if [[ $prev == 1 ]]; then
+    # The window before this one in the focus history; never the window this was typed in.
+    local all self=""; all=$(clients_json); [[ $keep == 1 ]] || self=$(self_window "$all")
+    cl=$(jq -c --arg self "$self" '[.[]|select(.focusHistoryID>=1 and (.address != $self))]|sort_by(.focusHistoryID)|first // empty' <<<"$all")
   else a=$(active_addr); [[ -n $a ]] && cl=$(clients_json | jq -c --arg a "$a" '[.[]|select(.address==$a)]|first // empty'); fi
   [[ -n ${cl:-} ]] || die "No window has the focus."
   [[ -e $CONF ]] || cmd_init >/dev/null
@@ -630,15 +682,181 @@ cmd_apply() {
 }
 
 # ------------------------------------------------------- install / uninstall ---
+snapboot_bin() { local bin=$SELF; command -v snapboot >/dev/null 2>&1 && bin=$(command -v snapboot); echo "$bin"; }
 cmd_install() {
+  [[ ${1:-} == --bar ]] && { bar_install; return; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
   backend_load nodetect || die "%s" "$BACKEND_ERR"
-  local bin=$SELF; command -v snapboot >/dev/null 2>&1 && bin=$(command -v snapboot)
-  wm_autostart_install "$bin"
+  wm_autostart_install "$(snapboot_bin)"
 }
-cmd_uninstall() { backend_load nodetect || die "%s" "$BACKEND_ERR"; wm_autostart_uninstall; }
+cmd_uninstall() {
+  [[ ${1:-} == --bar ]] && { bar_uninstall; return; }
+  [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
+  backend_load nodetect || die "%s" "$BACKEND_ERR"; wm_autostart_uninstall
+}
+
+# ------------------------------------------------------------- bar icon ---
+# An icon in the bar that opens "snapboot menu --gui" with one click; nothing keeps
+# running. Omarchy 4.x has its own shell, whose bar takes plugins: a small widget is copied
+# to ~/.config/omarchy/plugins/ and enabled. Older Omarchy uses Waybar: two tagged lines
+# are added to ~/.config/waybar/config.jsonc. SNAPBOOT_BAR=shell|waybar forces one.
+BAR_ID=snapboot.menu
+BAR_TAG='// snapboot'
+bar_plugin_src() {
+  local d
+  for d in "${SNAPBOOT_BAR_PLUGIN:-}" "$SELF_DIR/../omarchy-plugin" "$SELF_DIR/../share/snapboot/omarchy-plugin" \
+           "${XDG_DATA_HOME:-$HOME/.local/share}/snapboot/omarchy-plugin" /usr/local/share/snapboot/omarchy-plugin /usr/share/snapboot/omarchy-plugin; do
+    [[ -n $d && -r $d/manifest.json && -r $d/BarWidget.qml ]] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+bar_kind() {
+  case ${SNAPBOOT_BAR:-} in shell|waybar) echo "$SNAPBOOT_BAR"; return ;; esac
+  if command -v omarchy-shell >/dev/null 2>&1; then echo shell
+  elif [[ -e $XCONF/waybar/config.jsonc ]]; then echo waybar
+  fi
+}
+bar_shell_dir() { echo "$XCONF/omarchy/plugins/$BAR_ID"; }
+bar_install() {
+  local kind; kind=$(bar_kind)
+  case $kind in
+    shell) bar_shell_install ;;
+    waybar) bar_waybar_install ;;
+    *) die "No supported bar found (needs the Omarchy shell or Waybar)." ;;
+  esac
+}
+bar_uninstall() {
+  case $(bar_kind) in
+    shell) bar_shell_uninstall ;;
+    waybar) bar_waybar_uninstall ;;
+    *) t "Nothing to uninstall: no supported bar found.\n" ;;
+  esac
+}
+bar_shell_install() {
+  local src dir bin; src=$(bar_plugin_src) || die "The bar plugin files are missing from this installation."
+  dir=$(bar_shell_dir); bin=$(snapboot_bin)
+  mkdir -p "$dir"
+  install -m 644 "$src/manifest.json" "$dir/manifest.json"
+  # The widget runs the snapboot that installed it, by its full path.
+  [[ $bin =~ ^[A-Za-z0-9_./+@:~-]+$ ]] || die "The path %s has characters the bar widget cannot hold." "$bin"
+  local qml; qml=$(<"$src/BarWidget.qml"); printf '%s\n' "${qml//@SNAPBOOT@/$bin}" >"$dir/BarWidget.qml"
+  t "Bar icon installed in %s\n" "$dir"
+  if command -v omarchy-shell >/dev/null 2>&1 && omarchy-shell -q shell ping >/dev/null 2>&1; then
+    omarchy-shell -q shell rescanPlugins >/dev/null 2>&1
+    if omarchy-plugin-enable "$BAR_ID" >/dev/null 2>&1; then t "Bar icon enabled.\n"
+    else t "Could not enable it from here: run  omarchy-plugin-enable %s\n" "$BAR_ID"; fi
+  else t "The Omarchy shell is not running: log in again, or run  omarchy-plugin-enable %s\n" "$BAR_ID"; fi
+}
+bar_shell_uninstall() {
+  local dir; dir=$(bar_shell_dir)
+  if [[ -d $dir ]] && grep -q "\"$BAR_ID\"" "$dir/manifest.json" 2>/dev/null; then
+    command -v omarchy-plugin-disable >/dev/null 2>&1 && omarchy-plugin-disable "$BAR_ID" >/dev/null 2>&1
+    rm -rf "$dir"
+    command -v omarchy-shell >/dev/null 2>&1 && omarchy-shell -q shell rescanPlugins >/dev/null 2>&1
+    t "Bar icon removed from %s\n" "$dir"
+  else t "Nothing to uninstall in %s\n" "$dir"; fi
+}
+bar_waybar_conf() { echo "$XCONF/waybar/config.jsonc"; }
+bar_waybar_restart() {
+  if command -v omarchy-restart-waybar >/dev/null 2>&1; then omarchy-restart-waybar >/dev/null 2>&1
+  elif command -v pkill >/dev/null 2>&1; then pkill -x -SIGUSR2 waybar 2>/dev/null; fi
+  return 0
+}
+bar_waybar_install() {
+  local f; f=$(bar_waybar_conf)
+  [[ -w $f ]] || die "Cannot edit %s: it does not exist or is not writable." "$f"
+  if grep -qF -- "$BAR_TAG" "$f"; then t "Already installed in %s\n" "$f"; return 0; fi
+  # Edit only a file of the usual shape: one "{" line first, and one "modules-right": [ line.
+  local first rights; first=$(grep -m1 -v -E '^[[:space:]]*(//.*)?$' "$f")
+  rights=$(grep -c -E '^[[:space:]]*"modules-right"[[:space:]]*:[[:space:]]*\[[[:space:]]*(//.*)?$' "$f")
+  if [[ ! $first =~ ^[[:space:]]*\{[[:space:]]*(//.*)?$ || $rights -ne 1 ]] || grep -q '"custom/snapboot"' "$f"; then
+    die "%s has a layout I cannot edit safely; nothing was changed. Add a custom module that runs: %s menu --gui" "$f" "$(snapboot_bin)"
+  fi
+  backup_file "$f"
+  local bin; bin=$(snapboot_bin)
+  awk -v tag="$BAR_TAG" -v bin="$bin" '
+    function esc(x) { gsub(/\\/, "\\\\", x); gsub(/"/, "\\\"", x); return x }
+    !top && !/^[[:space:]]*(\/\/.*)?$/ { print; top=1
+      printf "  \"custom/snapboot\": { \"format\": \"󰕮\", \"tooltip-format\": \"Snapboot\", \"on-click\": \"%s menu --gui\" }, %s\n", esc(bin), tag; next }
+    /^[[:space:]]*"modules-right"[[:space:]]*:[[:space:]]*\[[[:space:]]*(\/\/.*)?$/ && !done { print; print "    \"custom/snapboot\", " tag; done=1; next }
+    { print }' "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+  t "Bar icon added to %s\n" "$f"
+  bar_waybar_restart
+}
+bar_waybar_uninstall() {
+  local f; f=$(bar_waybar_conf)
+  if [[ -f $f ]] && grep -qF -- "$BAR_TAG" "$f"; then
+    backup_file "$f"
+    grep -vF -- "$BAR_TAG" "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+    t "Bar icon removed from %s\n" "$f"; bar_waybar_restart
+  else t "Nothing to uninstall in %s\n" "$f"; fi
+}
+
+# ----------------------------------------------------------------- GUI menu ---
+# No terminal: a picker (Omarchy's own menu, or walker) and desktop notifications.
+gui_pick() {  # PROMPT OPTION... -> chosen label on stdout, status 1 on cancel
+  local prompt=$1; shift
+  if [[ -n ${SNAPBOOT_PICKER:-} ]]; then "$SNAPBOOT_PICKER" "$prompt" "$@"
+  elif command -v omarchy-menu-select >/dev/null 2>&1; then omarchy-menu-select "$prompt" "$@"
+  elif command -v walker >/dev/null 2>&1; then printf '%s\n' "$@" | walker --dmenu -p "$prompt"
+  else die "No menu program found (needs omarchy-menu-select or walker)."; fi
+}
+gui_notify() {
+  if [[ -n ${SNAPBOOT_NOTIFY:-} ]]; then "$SNAPBOOT_NOTIFY" "$1"
+  elif command -v notify-send >/dev/null 2>&1; then notify-send -a Snapboot Snapboot "$1"
+  else printf '%s\n' "$1" >&2; fi
+}
+gui_edit() {
+  if command -v omarchy-launch-editor >/dev/null 2>&1; then omarchy-launch-editor "$1" >/dev/null 2>&1 &
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$1" >/dev/null 2>&1 &
+  else gui_notify "$(t "No editor found. The file is %s" "$1")"; fi
+}
+# Run a command in a subshell (so die() cannot close the menu) and tell the result.
+gui_run() {  # OK_TEXT command args...
+  local ok=$1 out rc; shift
+  out=$("$@" 2>&1) && rc=0 || rc=$?
+  out=$(sed 's/\x1b\[[0-9;]*m//g' <<<"$out" | sed '/^$/d' | tail -n 3)
+  if [[ $rc -eq 0 ]]; then gui_notify "${out:-$ok}"; else gui_notify "$(t "Failed: %s" "${out:-exit $rc}")"; fi
+}
+gui_dry() {
+  local out rc=0 n_start n_place
+  out=$( (cmd_apply --dry-run) 2>&1) || rc=$?
+  if [[ $rc -ne 0 ]]; then gui_notify "$(t "Failed: %s" "$(tail -n 2 <<<"$out")")"; return; fi
+  mkdir -p "$STATE_DIR" 2>/dev/null; { printf '%s dry run\n' "$(date '+%F %T')"; sed 's/^/    /' <<<"$out"; } >>"$LOG"
+  n_start=$(grep -c '\] start:' <<<"$out" || true); n_place=$(grep -c -- '->' <<<"$out" || true)
+  gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log." "$n_start" "$n_place")"
+}
+cmd_menu_gui() {
+  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_yes o_no sel s names
+  o_cap=$(t "Capture current screen"); o_dry=$(t "Dry run (open nothing)"); o_apply=$(t "Apply now")
+  o_add=$(t "Add active window"); o_rm=$(t "Remove app"); o_edit=$(t "Edit configuration"); o_log=$(t "View log")
+  o_yes=$(t "Yes, replace it"); o_no=$(t "No")
+  [[ -e $CONF ]] || cmd_init >/dev/null 2>&1 || true
+  sel=$(gui_pick "Snapboot" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
+  case $sel in
+    "$o_cap")
+      s=$(gui_pick "$(t "Replace the configuration with what is on screen now? (a backup is kept)")" "$o_yes" "$o_no") || return 0
+      [[ $s == "$o_yes" ]] || return 0
+      # Launched from a bar or key binding there is no terminal to leave out.
+      gui_run "$(t "Captured.")" cmd_capture ;;
+    "$o_dry") gui_dry ;;
+    "$o_apply") gui_run "$(t "Applied.")" cmd_apply ;;
+    "$o_add") gui_run "$(t "Added.")" cmd_add ;;
+    "$o_rm")
+      names=$(conf_json 2>/dev/null | jq -r '.apps[]._name') || names=""
+      [[ -z $names ]] && { gui_notify "$(t "No entries yet.")"; return 0; }
+      # shellcheck disable=SC2086
+      s=$(gui_pick "$(t "Entry to remove")" $names) || return 0
+      [[ -n $s ]] && gui_run "$(t "Removed.")" cmd_remove "$s" ;;
+    "$o_edit") gui_edit "$CONF" ;;
+    "$o_log") [[ -f $LOG ]] || { gui_notify "$(t "The log is empty.")"; return 0; }; gui_edit "$LOG" ;;
+  esac
+  return 0
+}
 
 # --------------------------------------------------------------------- menu ---
 cmd_menu() {
+  case ${1:-} in --gui) cmd_menu_gui; return ;; "") ;; *) die "Unknown command: %s" "$1" ;; esac
   command -v gum >/dev/null 2>&1 || die "gum is not installed (it ships with Omarchy)."
   [[ -e $CONF ]] || cmd_init >/dev/null
   local sel names
@@ -665,19 +883,22 @@ usage() {
   cat <<EOF
 snapboot $VERSION - open your apps at login and place each window.
 
-  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX]
+  snapboot capture [--stdout] [--output FILE] [--skip-class REGEX] [--keep-self]
                                   save the current layout as the configuration
+                                  (the window it is run from is left out; --keep-self keeps it)
   snapboot apply [--dry-run] [--only NAME]
                                   open the apps and place them (run at login)
-  snapboot add [--delay SECONDS | --previous]
+  snapboot add [--delay SECONDS | --previous [--keep-self]]
                                   add the focused window to the configuration
   snapboot remove NAME            remove an entry
   snapboot list                   show the entries
   snapboot import [FILE] [--stdout]
                                   convert Omarchy's escritorios.conf
-  snapboot menu                   interactive menu (gum)
+  snapboot menu [--gui]           interactive menu (gum); --gui: no terminal, for a bar icon or key
   snapboot init                   create an example configuration
   snapboot install | uninstall    add / remove the login autostart line (Hyprland: ~/.config/hypr/autostart.lua)
+  snapboot install | uninstall --bar
+                                  add / remove the bar icon that opens the GUI menu
 
 Configuration: $CONF
 Log:           $LOG
@@ -693,13 +914,13 @@ main() {
     remove|rm) cmd_remove "$@" ;;
     list|ls) cmd_list ;;
     import) cmd_import "$@" ;;
-    menu) cmd_menu ;;
+    menu) cmd_menu "$@" ;;
     init) cmd_init ;;
     example) example_conf ;;
     check) load_conf; p=$(validate_conf); p+=$(check_monitors)
            [[ -n $p ]] && { printf '%s\n' "$p" | sed '/^$/d' >&2; exit 1; }; echo ok ;;
-    install) cmd_install ;;
-    uninstall) cmd_uninstall ;;
+    install) cmd_install "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
     -v|--version|version) echo "snapboot $VERSION" ;;
     help|-h|--help) usage ;;
     *) die "Unknown command: %s" "$c" ;;

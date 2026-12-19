@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "snapboot.menu",
+  "name": "Snapboot",
+  "version": "1.0.0",
+  "author": "frandevel",
+  "description": "Bar icon that opens the Snapboot menu: capture, dry run, apply, add or remove apps.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Snapboot",
+    "description": "Opens the Snapboot menu",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

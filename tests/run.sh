@@ -319,6 +319,144 @@ pf=$T/prefix; PREFIX=$pf bash "$AQUI/install.sh" >/dev/null 2>&1
 out=$(cd / && env HYPRLAND_INSTANCE_SIGNATURE=x SNAPBOOT_CONFIG=$T/conf/be.conf $pf/bin/snapboot apply --dry-run 2>&1 </dev/null)
 check "install.sh puts the backends where the installed script finds them" has "$out" "hyprctl dispatch"
 
+echo "== the window you run it from is left out"
+aurora
+# chain: this shell (9001) -> tmux (8000) -> the terminal window 0xa3 (pid 9720)
+mkdir -p "$T/proc"/{9001,8000,9002}
+printf '9001 (bash) S 8000 1 1 0 -1 0\n' >"$T/proc/9001/stat"
+printf '8000 (tmux: server) S 9720 1 1 0 -1 0\n' >"$T/proc/8000/stat"
+printf '9720 (alacritty) S 1 1 1 0 -1 0\n' >"$T/proc/9720/stat"
+printf '9002 (bash) S 1 1 1 0 -1 0\n' >"$T/proc/9002/stat"
+out=$(SNAPBOOT_SELF_PID=9001 $S capture --stdout)
+check "capture leaves out the terminal, through tmux and a shell" bash -c '! grep -q "org.gnome.Resources\|class = ^org" <<<"$1"' _ "$out"
+check "…and keeps the other 9" test "$(grep -c '^\[app ' <<<"$out")" = 9
+out=$(SNAPBOOT_SELF_PID=9001 $S capture --stdout --keep-self)
+check "--keep-self keeps it" test "$(grep -c '^\[app ' <<<"$out")" = 10
+out=$(SNAPBOOT_SELF_PID=9002 $S capture --stdout)
+check "no window among the ancestors: nothing is left out" test "$(grep -c '^\[app ' <<<"$out")" = 10
+jq 'map(if .address=="0xa3" then .focusHistoryID=1 elif .address=="0xa9" then .focusHistoryID=2 else . end)' "$MOCK_DIR/clients.json" >"$MOCK_DIR/c2" && mv "$MOCK_DIR/c2" "$MOCK_DIR/clients.json"
+printf '[settings]\n' >"$SNAPBOOT_CONFIG"
+SNAPBOOT_SELF_PID=9001 $S add --previous >/dev/null
+check "add --previous skips the window it was typed in" bash -c "grep -q '^\[app calc\]' $SNAPBOOT_CONFIG && ! grep -q 'resources' $SNAPBOOT_CONFIG"
+printf '[settings]\n' >"$SNAPBOOT_CONFIG"
+SNAPBOOT_SELF_PID=9001 $S add --previous --keep-self >/dev/null
+check "add --previous --keep-self takes it" bash -c "grep -q '^\[app org-gnome-resources\]\|^\[app resources\]\|org.gnome.Resources' $SNAPBOOT_CONFIG"
+
+echo "== menu --gui (no terminal)"
+aurora
+BIN=$T/bin; mkdir -p "$BIN"
+cat >"$T/picker" <<'EOP'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$PICK_LOG"
+q=$PICK_QUEUE; [[ -s $q ]] || exit 1
+head -n 1 "$q"; tail -n +2 "$q" >"$q.n"; mv "$q.n" "$q"
+EOP
+cat >"$T/notify" <<'EOP'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$NOTIFY_LOG"
+EOP
+cat >"$BIN/omarchy-launch-editor" <<'EOP'
+#!/usr/bin/env bash
+printf '%s\n' "$1" >>"$EDIT_LOG"
+EOP
+chmod +x "$T/picker" "$T/notify" "$BIN/omarchy-launch-editor"
+export SNAPBOOT_PICKER=$T/picker SNAPBOOT_NOTIFY=$T/notify PICK_QUEUE=$T/queue PICK_LOG=$T/pick.log NOTIFY_LOG=$T/notify.log EDIT_LOG=$T/edit.log
+gui() { printf '%s\n' "$@" >"$PICK_QUEUE"; : >"$NOTIFY_LOG"; PATH=$BIN:$PATH $S menu --gui; }
+printf '[settings]\nstartup_delay = 0\nlauncher =\n[app one]\ncommand = true\nclass = ^one$\nmonitor = %s\ndesktop = 1\n[app two]\nclass = ^two$\nmonitor = %s\ndesktop = 2\n' "$DELL" "$DELL" >"$SNAPBOOT_CONFIG"
+cp "$SNAPBOOT_CONFIG" "$T/gui.orig"
+gui "Capture current screen" "No"
+check "capture asks first; No leaves the config alone" cmp -s "$SNAPBOOT_CONFIG" "$T/gui.orig"
+gui "Capture current screen" "Yes, replace it"
+check "capture after Yes replaces the config" bash -c "grep -q '^\[app ' $SNAPBOOT_CONFIG && ! grep -q '^\[app one\]' $SNAPBOOT_CONFIG"
+check "…and tells the result in a notification" grep -q 'Saved' "$NOTIFY_LOG"
+check "…with a backup of the old file" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* 2>/dev/null | head -1)"
+cp "$T/gui.orig" "$SNAPBOOT_CONFIG"
+gui "Dry run (open nothing)"
+check "dry run: summary notified" grep -q '^Dry run: .* Nothing was opened' "$NOTIFY_LOG"
+check "dry run: one short notification, not the detail" test "$(wc -l <"$NOTIFY_LOG")" = 1
+check "dry run: detail goes to the log" grep -q '\[one\] start' "$SNAPBOOT_STATE_DIR/snapboot.log"
+check "dry run opened nothing" test ! -s "$MOCK_DIR/launched.log" -a ! -s "$MOCK_DIR/dispatch.log"
+gui "Remove app" "two"
+check "remove app picks a name and removes it" bash -c "! grep -q '^\[app two\]' $SNAPBOOT_CONFIG && grep -q '^\[app one\]' $SNAPBOOT_CONFIG"
+check "…and notifies" grep -q 'Removed' "$NOTIFY_LOG"
+gui "Add active window"
+check "add active window appends it" grep -q '^\[app openbot\]' "$SNAPBOOT_CONFIG"
+gui "Remove app" "nope-not-there"
+check "an error is notified, the menu does not crash" grep -q '^Failed:' "$NOTIFY_LOG"
+printf '[settings]\nstartup_delay = 0\nlauncher =\n' >"$SNAPBOOT_CONFIG"
+gui "Apply now"
+check "apply now notifies" grep -q . "$NOTIFY_LOG"
+cp "$T/gui.orig" "$SNAPBOOT_CONFIG"
+: >"$EDIT_LOG"; gui "Edit configuration"; sleep 0.5
+check "edit configuration opens the config in the editor" grep -qxF "$SNAPBOOT_CONFIG" "$EDIT_LOG"
+: >"$EDIT_LOG"; gui "View log"; sleep 0.5
+check "view log opens the log" grep -qxF "$SNAPBOOT_STATE_DIR/snapboot.log" "$EDIT_LOG"
+: >"$PICK_QUEUE"; : >"$NOTIFY_LOG"; $S menu --gui; rc=$?
+check "cancelling the picker is silent" test $rc = 0 -a ! -s "$NOTIFY_LOG"
+cp "$T/gui.orig" "$SNAPBOOT_CONFIG"
+check "Spanish menu texts" bash -c "printf 'Ensayo (sin abrir nada)\n' >$PICK_QUEUE; SNAPBOOT_LANG=es $S menu --gui; grep -q '^Ensayo: se abrir' $NOTIFY_LOG"
+unset SNAPBOOT_PICKER SNAPBOOT_NOTIFY
+
+echo "== bar icon"
+# Omarchy 4.x shell plugin: fake omarchy-shell and plugin commands record what they get.
+BAR=$T/barbin; mkdir -p "$BAR"; export BAR_LOG=$T/bar.log; : >"$BAR_LOG"
+printf '#!/usr/bin/env bash\necho "shell $*" >>"$BAR_LOG"\n' >"$BAR/omarchy-shell"
+printf '#!/usr/bin/env bash\necho "enable $*" >>"$BAR_LOG"\n' >"$BAR/omarchy-plugin-enable"
+printf '#!/usr/bin/env bash\necho "disable $*" >>"$BAR_LOG"\n' >"$BAR/omarchy-plugin-disable"
+printf '#!/usr/bin/env bash\necho "restart" >>"$BAR_LOG"\n' >"$BAR/omarchy-restart-waybar"
+chmod +x "$BAR"/*
+PD=$XDG_CONFIG_HOME/omarchy/plugins/snapboot.menu
+out=$(PATH=$BAR:$PATH $S install --bar)
+check "shell: plugin copied" test -f "$PD/manifest.json" -a -f "$PD/BarWidget.qml"
+check "shell: the widget runs snapboot menu --gui by full path" grep -q "$S\")* menu --gui\|menu --gui" "$PD/BarWidget.qml"
+check "shell: no placeholder left" bash -c "! grep -q @SNAPBOOT@ $PD/BarWidget.qml"
+check "shell: plugins rescanned and enabled" bash -c "grep -q 'rescanPlugins' $BAR_LOG && grep -qx 'enable snapboot.menu' $BAR_LOG"
+check "shell: manifest passes JSON check" jq -e '.id=="snapboot.menu" and .schemaVersion==1' "$PD/manifest.json"
+PATH=$BAR:$PATH $S install --bar >/dev/null; check "shell: installing twice is harmless" test -f "$PD/BarWidget.qml"
+out=$(PATH=$BAR:$PATH $S uninstall --bar)
+check "shell: uninstall removes the folder and disables it" bash -c "test ! -e $PD && grep -qx 'disable snapboot.menu' $BAR_LOG"
+check "shell: uninstall twice is harmless" bash -c "PATH=$BAR:\$PATH $S uninstall --bar | grep -q 'Nothing to uninstall'"
+mkdir -p "$XDG_CONFIG_HOME/omarchy/plugins/other.plugin"; echo '{"id":"other.plugin"}' >"$XDG_CONFIG_HOME/omarchy/plugins/other.plugin/manifest.json"
+PATH=$BAR:$PATH $S install --bar >/dev/null; PATH=$BAR:$PATH $S uninstall --bar >/dev/null
+check "shell: other plugins are never touched" test -f "$XDG_CONFIG_HOME/omarchy/plugins/other.plugin/manifest.json"
+check "bar: unknown extra argument is refused" bash -c "! $S install --nope 2>/dev/null"
+# Waybar fallback
+WB=$XDG_CONFIG_HOME/waybar/config.jsonc; mkdir -p "$(dirname "$WB")"
+cat >"$WB" <<'EOW'
+// Omarchy bar
+{
+  "layer": "top",
+  "modules-left": ["hyprland/workspaces"],
+  "modules-right": [
+    "network",
+    "battery"
+  ],
+  "battery": { "format": "{capacity}%" }
+}
+EOW
+cp "$WB" "$T/wb.orig"; : >"$BAR_LOG"
+env SNAPBOOT_BAR=waybar PATH=$BAR:$PATH $S install --bar >/dev/null
+check "waybar: module and list entry added, both tagged" test "$(grep -c '// snapboot' "$WB")" = 2
+check "waybar: the module runs menu --gui" grep -q '"on-click": ".* menu --gui"' "$WB"
+check "waybar: result is valid JSON once comments are out" bash -c "sed 's#^[[:space:]]*//.*##; s#[[:space:]]*// snapboot\$##' $WB | jq -e '.\"modules-right\"|index(\"custom/snapboot\")' >/dev/null"
+check "waybar: restarted" grep -qx restart "$BAR_LOG"
+check "waybar: a backup was made" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/config.jsonc.bak-* 2>/dev/null | head -1)"
+n1=$(cksum <"$WB"); env SNAPBOOT_BAR=waybar PATH=$BAR:$PATH $S install --bar >/dev/null
+check "waybar: installing twice changes nothing" test "$(cksum <"$WB")" = "$n1"
+env SNAPBOOT_BAR=waybar PATH=$BAR:$PATH $S uninstall --bar >/dev/null
+check "waybar: uninstall restores the file exactly" cmp -s "$WB" "$T/wb.orig"
+printf '{ "modules-right": ["a"], "x": 1 }\n' >"$WB"; cp "$WB" "$T/wb.odd"
+out=$(env SNAPBOOT_BAR=waybar PATH=$BAR:$PATH $S install --bar 2>&1); rc=$?
+check "waybar: a layout it cannot edit safely is refused and left alone" bash -c "test $rc -ne 0 && cmp -s $WB $T/wb.odd"
+check "waybar: …with a clear message" has "$out" "cannot edit safely"
+rm -f "$WB"; check "waybar: no file, clear error" bash -c "env SNAPBOOT_BAR=waybar PATH=$BAR:\$PATH $S install --bar 2>&1 | grep -q 'Cannot edit'"
+check "no bar at all: clear error" bash -c "env -u SNAPBOOT_BAR PATH=/usr/bin:/bin $S install --bar 2>&1 | grep -q 'No supported bar'"
+pf2=$T/prefix2; PREFIX=$pf2 bash "$AQUI/install.sh" >/dev/null 2>&1
+check "install.sh also copies the bar plugin" test -f "$pf2/share/snapboot/omarchy-plugin/manifest.json" -a -f "$pf2/share/snapboot/omarchy-plugin/BarWidget.qml"
+out=$(cd / && PATH=$BAR:$PATH $pf2/bin/snapboot install --bar 2>&1)
+check "the installed script finds the plugin files" test -f "$PD/BarWidget.qml"
+PATH=$BAR:$PATH $pf2/bin/snapboot uninstall --bar >/dev/null
+
 echo "== language"
 check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"
 check "English by default" bash -c "SNAPBOOT_LANG=C $S uninstall | grep -q 'Nothing to uninstall'"

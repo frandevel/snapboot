@@ -48,14 +48,40 @@ as usual.
 
 | Command | What it does |
 |---|---|
-| `capture [--stdout] [--output F] [--skip-class RX]` | Save the current layout as a config. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
+| `capture [--stdout] [--output F] [--skip-class RX] [--keep-self]` | Save the current layout as a config. The window you run it from (your terminal, even through tmux or a shell) is left out; `--keep-self` keeps it. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
 | `apply [--dry-run] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing. |
-| `add [--delay N] [--previous]` | Add the focused window (or the previous one) to the config. |
+| `add [--delay N] [--previous [--keep-self]]` | Add the focused window (or the previous one, never the window you typed in) to the config. |
 | `remove NAME` / `list` | Remove an entry / list entries. |
 | `import [FILE]` | Convert an Omarchy `escritorios.conf` (default `~/.config/omarchy/escritorios.conf`). |
-| `menu` | Small `gum` menu: list, add focused window, remove, test one app. |
+| `menu` | Small `gum` menu in the terminal: list, add focused window, remove, test one app. |
+| `menu --gui` | The same idea without a terminal: a picker (Omarchy's menu, or `walker --dmenu`) and desktop notifications. See below. |
 | `check` / `init` / `example` | Validate the config / create the commented example / print it. |
 | `install` / `uninstall` | Add / remove the login line in `autostart.lua`. |
+| `install --bar` / `uninstall --bar` | Add / remove the bar icon that opens `menu --gui`. |
+
+## Menu without a terminal and bar icon
+
+`snapboot menu --gui` shows: capture the current screen (asks first, because it replaces the
+config; a backup is kept), dry run (only a short summary is notified, the detail goes to the
+log), apply now, add the active window, remove an app, edit the configuration, view the log.
+Results arrive as `notify-send` notifications.
+
+`snapboot install --bar` puts an icon in the bar; a click opens that menu.
+
+- **Omarchy 4.x (its own shell, no Waybar):** installs the plugin `snapboot.menu` in
+  `~/.config/omarchy/plugins/` and enables it with `omarchy-plugin-enable`. If the shell is
+  not running it tells you the command to run later.
+- **Waybar (older Omarchy):** adds a `custom/snapboot` module to `~/.config/waybar/config.jsonc`
+  on lines tagged `// snapboot` (backup first) and restarts Waybar. If the file does not have
+  the expected layout it changes nothing and says so. This path is only tested against sample
+  files, not a real Waybar.
+
+`snapboot uninstall --bar` removes exactly what was added. A keyboard shortcut is not
+installed; if you want one, add a line like this to your Hyprland bindings yourself:
+
+```
+bindd = SUPER ALT, S, Snapboot, exec, snapboot menu --gui
+```
 
 ## Configuration
 
@@ -220,7 +246,7 @@ the focus. No real window is ever opened.
 - Matching windows by URL (Chrome does not expose it); titles are used instead.
 - Re-applying when a monitor is plugged in later.
 - Chrome's "restore previous session" extra windows.
-- A `walker` menu, packaging (AUR) and a live test on a real session.
+- Packaging (AUR) and a live test of the bar icon on a real session.
 
 ## Licence
 

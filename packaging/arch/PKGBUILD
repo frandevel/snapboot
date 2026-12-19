@@ -23,6 +23,8 @@ package() {
   install -Dm755 bin/snapboot "$pkgdir/usr/bin/snapboot"
   install -dm755 "$pkgdir/usr/share/snapboot/backends"
   install -m644 backends/*.sh "$pkgdir/usr/share/snapboot/backends/"
+  install -dm755 "$pkgdir/usr/share/snapboot/omarchy-plugin"
+  install -m644 omarchy-plugin/* "$pkgdir/usr/share/snapboot/omarchy-plugin/"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 
