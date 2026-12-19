@@ -56,6 +56,8 @@ as usual.
 | `menu` | Small `gum` menu in the terminal: list, add focused window, remove, test one app. |
 | `menu --gui` | The same idea without a terminal: a picker (Omarchy's menu, or `walker --dmenu`) and desktop notifications. See below. |
 | `check` / `init` / `example` | Validate the config / create the commented example / print it. |
+| `ui` | Open the visual configurator (see below). Optional: needs Python, GTK 4 and libadwaita. |
+| `monitors` | Print the compositor's monitors as JSON (what the configurator draws). |
 | `install` / `uninstall` | Add / remove the login line in `autostart.lua`. |
 | `install --bar` / `uninstall --bar` | Add / remove the bar icon that opens `menu --gui`. |
 
@@ -82,6 +84,29 @@ installed; if you want one, add a line like this to your Hyprland bindings yours
 ```
 bindd = SUPER ALT, S, Snapboot, exec, snapboot menu --gui
 ```
+
+## Visual configurator
+
+`snapboot ui` (or «Abrir configurador» / "Open the configurator" in the bar menu) opens a window
+to edit the same `snapboot.conf` without typing it. It is a separate, optional program
+(`bin/snapboot-ui`: Python 3 + GTK 4 + libadwaita; Arch packages `python-gobject`, `python-cairo`,
+`gtk4`, `libadwaita`). The shell script needs none of them and the window does not
+reimplement anything: it reads and writes the config file (comments and order are kept) and
+asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for capturing.
+
+- **Left**: the apps in start order, with a switch each (disabling does not delete).
+- **Centre**: your monitors at their real position, the desktop (1…0) you pick on each one, and
+  the apps on it drawn as Hyprland would tile them (50/50 splits), floating ones as cards.
+- **Right**: general settings, or the details of the selected app, with the exact lines
+  that will be written.
+- **Toolbar**: *Capture what is on screen* (asks every time: merge or replace), *Try* (dry run,
+  opens nothing), *Apply*, *Save* (keeps a backup).
+
+Everything works from the keyboard: arrows select an app (↑↓) and its monitor (←→), `1`…`0`
+the desktop, `t`/`f`/`F` tile, float, fullscreen, Shift+arrows resize a floating app by 5 %,
+Ctrl+arrows move it, Alt+↑↓ change the start order, Space enables/disables, Enter opens the
+detail, `n` adds an app, Del removes it, `c` `p` `a` capture / try / apply, Ctrl+S saves, `?`
+lists all keys.
 
 ## Configuration
 
@@ -233,6 +258,10 @@ filled in.
 ```bash
 bash tests/run.sh
 ```
+
+It also checks the configurator's file model and, if `xvfb-run` and GTK 4 are available, starts the
+window headless and drives it with keys. `tests/ui-run.sh "wait 800;shot out.png;quit"` runs it
+with generic demo data and saves a screenshot.
 
 Backend detection and the "compositor not supported" errors are covered too. A fake `hyprctl` (`tests/mock-hyprctl`) serves JSON copied from two real machines and
 logs every dispatch; `tests/mock-open` is a fake app that appears after a delay and steals

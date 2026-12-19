@@ -76,6 +76,8 @@ declare -A ES=(
   ["Add active window"]="Añadir ventana activa"
   ["Remove app"]="Quitar app"
   ["Edit configuration"]="Editar configuración"
+  ["Open the configurator"]="Abrir configurador"
+  ["The configurator is not installed. It needs python-gobject, gtk4 and libadwaita."]="El configurador no está instalado. Necesita python-gobject, gtk4 y libadwaita."
   ["View log"]="Ver registro"
   ["Yes, replace it"]="Sí, reemplazar"
   ["No"]="No"
@@ -927,18 +929,22 @@ gui_dry() {
   gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log." "$n_start" "$n_place")"
 }
 cmd_menu_gui() {
-  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_yes o_no sel s names
+  local o_cap o_dry o_apply o_add o_rm o_edit o_log o_ui o_yes o_no sel s names
   o_cap=$(t "Capture current screen"); o_dry=$(t "Dry run (open nothing)"); o_apply=$(t "Apply now")
   o_add=$(t "Add active window"); o_rm=$(t "Remove app"); o_edit=$(t "Edit configuration"); o_log=$(t "View log")
+  o_ui=$(t "Open the configurator")
   o_yes=$(t "Yes, replace it"); o_no=$(t "No")
   [[ -e $CONF ]] || cmd_init >/dev/null 2>&1 || true
-  sel=$(gui_pick "Snapboot" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
+  sel=$(gui_pick "Snapboot" "$o_ui" "$o_cap" "$o_dry" "$o_apply" "$o_add" "$o_rm" "$o_edit" "$o_log") || return 0
   case $sel in
     "$o_cap")
       s=$(gui_pick "$(t "Replace the configuration with what is on screen now? (a backup is kept)")" "$o_yes" "$o_no") || return 0
       [[ $s == "$o_yes" ]] || return 0
       # Launched from a bar or key binding there is no terminal to leave out.
       gui_run "$(t "Captured.")" cmd_capture ;;
+    "$o_ui")
+      if (cmd_ui_path >/dev/null 2>&1); then setsid -f "$(snapboot_bin)" ui >/dev/null 2>&1 </dev/null
+      else gui_notify "$(t "The configurator is not installed. It needs python-gobject, gtk4 and libadwaita.")"; fi ;;
     "$o_dry") gui_dry ;;
     "$o_apply") gui_run "$(t "Applied.")" cmd_apply ;;
     "$o_add") gui_run "$(t "Added.")" cmd_add ;;
@@ -980,10 +986,16 @@ cmd_menu() {
 }
 
 # The visual configurator is a separate program (needs Python, GTK 4 and libadwaita).
-cmd_ui() {
+cmd_ui_path() {
   local ui="" d
+  if [[ -n ${SNAPBOOT_UI_BIN+x} ]]; then [[ -x ${SNAPBOOT_UI_BIN:-} ]] && printf '%s\n' "$SNAPBOOT_UI_BIN"; return; fi
   for d in "$SELF_DIR" "$(dirname "$SELF")"; do [[ -x $d/snapboot-ui ]] && { ui=$d/snapboot-ui; break; }; done
   [[ -z $ui ]] && ui=$(command -v snapboot-ui) || true
+  [[ -n $ui ]] && printf '%s\n' "$ui"
+}
+cmd_ui() {
+  local ui
+  ui=$(cmd_ui_path) || true
   [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
   SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
 }

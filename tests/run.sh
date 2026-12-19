@@ -395,6 +395,13 @@ check "view log opens the log" grep -qxF "$SNAPBOOT_STATE_DIR/snapboot.log" "$ED
 check "cancelling the picker is silent" test $rc = 0 -a ! -s "$NOTIFY_LOG"
 cp "$T/gui.orig" "$SNAPBOOT_CONFIG"
 check "Spanish menu texts" bash -c "printf 'Ensayo (sin abrir nada)\n' >$PICK_QUEUE; SNAPBOOT_LANG=es $S menu --gui; grep -q '^Ensayo: se abrir' $NOTIFY_LOG"
+printf '#!/usr/bin/env bash\necho "ui $* bin=$SNAPBOOT_BIN" >>"$UI_LOG"\n' >"$T/fake-ui"; chmod +x "$T/fake-ui"
+export UI_LOG=$T/ui.log; : >"$UI_LOG"
+SNAPBOOT_UI_BIN=$T/fake-ui gui "Open the configurator"; sleep 0.5
+check "menu: Open the configurator starts snapboot-ui" grep -q '^ui ' "$UI_LOG"
+check "…and it knows which snapboot started it" grep -q "bin=$S" "$UI_LOG"
+SNAPBOOT_UI_BIN=$T/missing gui "Open the configurator"
+check "menu: without the configurator it says so" grep -q 'not installed' "$NOTIFY_LOG"
 unset SNAPBOOT_PICKER SNAPBOOT_NOTIFY
 
 echo "== bar icon"
@@ -485,6 +492,33 @@ check "dry run json: placement of a warning entry" test "$(jq -r '.apps[1]|"\(.m
 check "dry run json: summary and problems" test "$(jq -r '"\(.summary.errors) \(.summary.warnings) \(.problems|length)"' <<<"$j")" = "1 1 3"
 check "--json needs --dry-run" bash -c "! $S apply --json 2>/dev/null"
 check "dry run json opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
+
+echo "== configurator (snapboot-ui)"
+aurora
+check "monitors prints the compositor's monitors as JSON" test "$($S monitors | jq 'length')" = 4
+check "ui without snapboot-ui: clear error" bash -c "SNAPBOOT_UI_BIN=$T/none $S ui 2>&1 | grep -q 'snapboot-ui is not installed'"
+printf '#!/usr/bin/env bash\necho "ran $* bin=$SNAPBOOT_BIN" >"$UI_LOG"\n' >"$T/fake-ui2"; chmod +x "$T/fake-ui2"
+: >"$UI_LOG"; SNAPBOOT_UI_BIN=$T/fake-ui2 $S ui --x
+check "ui starts snapboot-ui and passes the snapboot path" grep -q "ran --x bin=$S" "$UI_LOG"
+mout=$(python3 -I "$AQUI/tests/ui-model.py" 2>&1 | grep -v libEGL)
+nok=$(grep -c '^  ok' <<<"$mout" || true); nfail=$(grep -c '^  FAIL' <<<"$mout" || true)
+OK=$((OK+nok)); FAIL=$((FAIL+nfail)); echo "  $nok model checks ok, $nfail failed"; grep '^  FAIL' <<<"$mout" || true
+if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" 2>/dev/null; then
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"
+  export SNAPBOOT_BIN=$S GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1
+  SNAPBOOT_UI_AUTORUN="wait 600;key Down;key Down;key Down;key Down;key Down;key Return;key 3;key f;key Right shift;key space;key s ctrl;key Escape;key p;wait 2500;trialdump $T/trial.json;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI starts and quits headless" bash -c "! grep -qi 'traceback\|error' $T/ui.out"
+  check "GUI: keys edit the entry (desktop, mode)" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 3'"
+  check "GUI: Shift+arrow resizes by 5 %" grep -q '^geometry = 55 10 45 45' "$SNAPBOOT_CONFIG"
+  check "GUI: Space disables, comments and order are kept" bash -c "grep -q '^enabled = no' $SNAPBOOT_CONFIG && grep -q '^# Demo layout' $SNAPBOOT_CONFIG && test \$(grep -c '^\[app ' $SNAPBOOT_CONFIG) = 8"
+  check "GUI: Ctrl+S leaves a backup" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* 2>/dev/null | head -1)"
+  check "GUI: Try shows the dry-run result" test "$(jq -r '.apps|length' "$T/trial.json")" = 8
+  check "GUI: Try opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
+  unset SNAPBOOT_BIN GSK_RENDERER LIBGL_ALWAYS_SOFTWARE
+else
+  echo "  (skipped: needs xvfb-run and python-gobject with GTK 4 and libadwaita)"
+fi
 
 echo "== language"
 check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"

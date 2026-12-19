@@ -2096,6 +2096,9 @@ if HAVE_GTK:
             elif op == "dump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     f.write(self.cfg.dump())
+            elif op == "trialdump":
+                with open(args[0], "w", encoding="utf-8") as f:
+                    json.dump(self.trial, f)
             elif op == "quit":
                 self.saved_text = self.cfg.dump()
                 self.get_application().quit()

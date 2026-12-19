@@ -10,7 +10,11 @@ url="https://github.com/frandevel/snapboot"
 license=('MIT')
 depends=('bash' 'jq' 'hyprland' 'util-linux' 'coreutils' 'sed' 'gawk')
 optdepends=('uwsm: start the apps with uwsm-app (Omarchy default)'
-            'gum: interactive menu (snapboot menu)')
+            'gum: interactive menu (snapboot menu)'
+            'python-gobject: visual configurator (snapboot ui)'
+            'python-cairo: visual configurator (snapboot ui)'
+            'gtk4: visual configurator (snapboot ui)'
+            'libadwaita: visual configurator (snapboot ui)')
 _tag="v0.1.0-beta.1"
 source=("$pkgname-$pkgver.tar.gz::https://github.com/frandevel/snapboot/archive/refs/tags/${_tag}.tar.gz")
 # TODO: el tag v0.1.0-beta.1 aún no existe. Cuando exista, poner aquí el sha256 del tarball
@@ -21,6 +25,7 @@ package() {
   cd "$srcdir/snapboot-${_tag#v}"
 
   install -Dm755 bin/snapboot "$pkgdir/usr/bin/snapboot"
+  install -Dm755 bin/snapboot-ui "$pkgdir/usr/bin/snapboot-ui"
   install -dm755 "$pkgdir/usr/share/snapboot/backends"
   install -m644 backends/*.sh "$pkgdir/usr/share/snapboot/backends/"
   install -dm755 "$pkgdir/usr/share/snapboot/omarchy-plugin"

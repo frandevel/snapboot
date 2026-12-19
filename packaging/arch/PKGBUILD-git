@@ -10,7 +10,11 @@ url="https://github.com/frandevel/snapboot"
 license=('MIT')
 depends=('bash' 'jq' 'hyprland' 'util-linux' 'coreutils' 'sed' 'gawk')
 optdepends=('uwsm: start the apps with uwsm-app (Omarchy default)'
-            'gum: interactive menu (snapboot menu)')
+            'gum: interactive menu (snapboot menu)'
+            'python-gobject: visual configurator (snapboot ui)'
+            'python-cairo: visual configurator (snapboot ui)'
+            'gtk4: visual configurator (snapboot ui)'
+            'libadwaita: visual configurator (snapboot ui)')
 provides=('snapboot')
 conflicts=('snapboot')
 source=("$pkgname::git+https://github.com/frandevel/snapboot.git")
@@ -31,6 +35,7 @@ package() {
   cd "$srcdir/$pkgname"
 
   install -Dm755 bin/snapboot "$pkgdir/usr/bin/snapboot"
+  install -Dm755 bin/snapboot-ui "$pkgdir/usr/bin/snapboot-ui"
   install -dm755 "$pkgdir/usr/share/snapboot/backends"
   install -m644 backends/*.sh "$pkgdir/usr/share/snapboot/backends/"
   install -dm755 "$pkgdir/usr/share/snapboot/omarchy-plugin"
