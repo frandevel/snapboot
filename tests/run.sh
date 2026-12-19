@@ -264,6 +264,51 @@ out=$($S capture --stdout)
 check "a command taken from /proc carries a warning about secrets" has "$(sect mpv "$out")" "WARNING: copied from the running process arguments"
 check "…a command from a .desktop file does not" hasnt "$(sect org-gnome-resources "$out")$(sect resources "$out")" "WARNING"
 
+echo "== backends: detection and unsupported compositors"
+# A clean environment: no mock, no Hyprland. $T/run is an empty runtime dir.
+cleanenv() { env -u SNAPBOOT_HYPRCTL -u HYPRLAND_INSTANCE_SIGNATURE -u SWAYSOCK -u NIRI_SOCKET -u KDE_FULL_SESSION -u SNAPBOOT_BACKEND XDG_CURRENT_DESKTOP= "$@"; }
+cp "$T/conf/cap.conf" "$T/conf/be.conf"
+out=$(cleanenv HYPRLAND_INSTANCE_SIGNATURE=abc SNAPBOOT_CONFIG=$T/conf/be.conf $S apply --dry-run 2>&1 </dev/null)
+check "HYPRLAND_INSTANCE_SIGNATURE selects the hyprland backend (no error)" hasnt "$out" "compositor"
+mkdir -p "$T/run2/hypr/sig1"
+out=$(cleanenv XDG_RUNTIME_DIR=$T/run2 SNAPBOOT_CONFIG=$T/conf/be.conf $S apply --dry-run 2>&1 </dev/null)
+check "a Hyprland instance in the runtime dir is found (ssh)" hasnt "$out" "compositor"
+out=$(cleanenv SWAYSOCK=/tmp/x SNAPBOOT_CONFIG=$T/conf/be.conf $S apply --dry-run 2>&1 </dev/null); rc=$?
+check "Sway is detected and reported as not supported yet" has "$out" "sway is not supported yet"
+check "…and the error lists the available backends" has "$out" "backends available: hyprland"
+check "…with a non-zero exit" test $rc -ne 0
+out=$(cleanenv NIRI_SOCKET=/tmp/x SNAPBOOT_CONFIG=$T/conf/be.conf $S capture --stdout 2>&1 </dev/null)
+check "niri is detected and reported as not supported yet" has "$out" "niri is not supported yet"
+out=$(cleanenv XDG_CURRENT_DESKTOP=KDE SNAPBOOT_CONFIG=$T/conf/be.conf $S apply --dry-run 2>&1 </dev/null)
+check "KDE is detected and reported as not supported yet" has "$out" "kde is not supported yet"
+out=$(cleanenv XDG_CURRENT_DESKTOP=GNOME XDG_RUNTIME_DIR=$T/run SNAPBOOT_CONFIG=$T/conf/be.conf $S apply --dry-run 2>&1 </dev/null)
+check "no known compositor: clear error naming the supported ones" has "$out" "No supported compositor detected. Supported: hyprland"
+{ cat "$T/conf/cap.conf"; } | sed 's/^\[settings\]/[settings]\nbackend = sway/' >"$T/conf/be2.conf"
+out=$(SNAPBOOT_CONFIG=$T/conf/be2.conf $S apply --dry-run 2>&1 </dev/null)
+check "backend = sway in [settings] overrides detection: not supported yet" has "$out" "sway is not supported yet"
+sed 's/^\[settings\]/[settings]\nbackend = nonsense/' "$T/conf/cap.conf" >"$T/conf/be3.conf"
+out=$(SNAPBOOT_CONFIG=$T/conf/be3.conf $S apply --dry-run 2>&1 </dev/null)
+check "an unknown backend name is an error that lists the available ones" has "$out" 'Unknown backend "nonsense" (backends available: hyprland)'
+sed 's/^\[settings\]/[settings]\nbackend = ..\/..\/x/' "$T/conf/cap.conf" >"$T/conf/be4.conf"
+out=$(SNAPBOOT_CONFIG=$T/conf/be4.conf $S apply --dry-run 2>&1 </dev/null)
+check "a backend name with a path in it is rejected" has "$out" "Unknown backend"
+sed 's/^\[settings\]/[settings]\nbackend = hyprland/' "$T/conf/cap.conf" >"$T/conf/be5.conf"
+out=$(SNAPBOOT_CONFIG=$T/conf/be5.conf $S apply --dry-run 2>&1 </dev/null)
+check "backend = hyprland works" has "$out" "hyprctl dispatch"
+out=$(SNAPBOOT_BACKEND=sway $S apply --dry-run 2>&1 </dev/null)
+check "SNAPBOOT_BACKEND overrides the configuration" has "$out" "sway is not supported yet"
+out=$(cleanenv SWAYSOCK=/tmp/x XDG_CONFIG_HOME=$T/home/.config SNAPBOOT_AUTOSTART=$T/as2.lua $S install 2>&1)
+check "install on a Sway session says not supported (and writes nothing)" bash -c "[[ ! -e $T/as2.lua ]] && grep -q 'not supported yet' <<<\"\$0\"" "$out"
+out=$(cleanenv SNAPBOOT_AUTOSTART=$T/as3.lua XDG_RUNTIME_DIR=$T/run $S install 2>&1)
+check "install needs no running session (hyprland by default)" has "$(cat $T/as3.lua)" "snapboot apply"
+check "the backend file defines the whole interface" bash -c "for f in wm_connect wm_monitors wm_clients wm_active wm_desktop_id wm_desktop_slot wm_desktop_owner wm_monitor_order wm_focus wm_place wm_autostart_install wm_autostart_uninstall; do grep -q \"^\$f()\" $AQUI/backends/hyprland.sh || exit 1; done"
+core_clean() { ! grep -qE 'HYPRCTL"|hl\.dsp|hyprctl dispatch|HYPRLAND_INSTANCE_SIGNATURE=' "$AQUI/bin/snapboot"; }
+check "the core never runs hyprctl or hl.dsp itself" core_clean
+
+pf=$T/prefix; PREFIX=$pf bash "$AQUI/install.sh" >/dev/null 2>&1
+out=$(cd / && env HYPRLAND_INSTANCE_SIGNATURE=x SNAPBOOT_CONFIG=$T/conf/be.conf $pf/bin/snapboot apply --dry-run 2>&1 </dev/null)
+check "install.sh puts the backends where the installed script finds them" has "$out" "hyprctl dispatch"
+
 echo "== language"
 check "Spanish screen texts" bash -c "SNAPBOOT_LANG=es_ES.UTF-8 $S uninstall | grep -q 'No hay nada que desinstalar'"
 check "English by default" bash -c "SNAPBOOT_LANG=C $S uninstall | grep -q 'Nothing to uninstall'"

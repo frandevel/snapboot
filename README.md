@@ -1,18 +1,24 @@
 # Snapboot
 
-Open the apps you chose when you log in, and put every window where you want it:
-which monitor, which desktop, tiled, floating (with size and position) or fullscreen.
+A **declarative startup layout**. You write down (or capture once, then edit) what you
+want: "Chrome on the Dell, desktop 2, tiled; the calculator floating at the right". At
+login Snapboot opens those apps and puts every window where you said: which monitor, which
+desktop, tiled, floating (with size and position) or fullscreen. It is not a "session
+restore": it does not remember whatever was open last time, it builds the layout you
+described, and it still works the day you plug the monitors into other ports.
 
-Made for [Omarchy](https://omarchy.org) / Hyprland (Lua config, Hyprland 0.5x+). Pure
-bash. It needs only what Omarchy already ships: `bash`, `jq`, `hyprctl`, `flock`,
-`gum` (only for the menu) and `uwsm-app`. Nothing else is installed.
+Made first for [Omarchy](https://omarchy.org) / Hyprland (Lua config, Hyprland 0.5x+).
+Pure bash. It needs only what Omarchy already ships: `bash`, `jq`, `hyprctl`, `flock`,
+`gum` (only for the menu) and `uwsm-app`. Nothing else is installed. The part that talks
+to the compositor is isolated in a [backend](#porting-to-other-compositors), so other
+desktops can be added later; today only `hyprland` exists.
 
 > Status: **prototype**. See [What is not in the prototype](#what-is-not-in-the-prototype).
 
 ## Quick start
 
 ```bash
-./install.sh                 # copies bin/snapboot to ~/.local/bin
+./install.sh                 # copies bin/snapboot and backends/ to ~/.local
 snapboot capture             # arrange your screen as you like, then save it
 snapboot apply --dry-run     # preview: prints the plan, changes nothing
 snapboot install             # add ONE line to ~/.config/hypr/autostart.lua
@@ -47,6 +53,7 @@ timeout = 30            # default seconds to wait for each window
 fallback = Dell Inc. DELL S3425DW 5L0QR44   # monitor to use if one is missing
 restore_focus = yes     # give the focus back to what had it
 launcher = uwsm-app --  # prefix used to start apps
+backend = auto          # auto (detect the compositor) or a backend name: hyprland
 
 [app chat]
 command = omarchy-launch-webapp https://web.whatsapp.com/
@@ -98,6 +105,99 @@ Per entry keys: `command`, `class`, `title` (regex, to tell windows of one app a
 - **Texts:** on-screen messages come in English and Spanish (`SNAPBOOT_LANG=es|en`, else
   the locale). Logs are English, in `~/.local/state/snapboot/snapboot.log`.
 
+## Backends
+
+All compositor-specific work (monitors, windows, moving to a desktop, float / geometry /
+fullscreen, focus, the Omarchy workspace blocks and the login autostart line) lives in
+`backends/NAME.sh`, one file per compositor, loaded with `source`. `bin/snapboot` itself
+never calls `hyprctl`.
+
+- **Choice.** `backend = auto` (default) detects the session from the variables the
+  compositor sets: `HYPRLAND_INSTANCE_SIGNATURE` (or a Hyprland instance in
+  `$XDG_RUNTIME_DIR/hypr`, for ssh) → `hyprland`; `SWAYSOCK` → sway; `NIRI_SOCKET` → niri;
+  KDE (`XDG_CURRENT_DESKTOP`) → kde. A compositor that has no backend yet stops with a clear
+  message, e.g. `sway is not supported yet (backends available: hyprland)`. Force one with
+  `backend = NAME` in `[settings]` or `SNAPBOOT_BACKEND=NAME`.
+- **Why files and not one script.** A backend is a short file that a contributor can read
+  and test on its own, and the core stays free of compositor code. The cost is that
+  `install.sh` copies two things instead of one: `bin/snapboot` to `~/.local/bin` and
+  `backends/` to `~/.local/share/snapboot/backends` (the script also looks next to itself,
+  in `$PREFIX/share/snapboot/backends`, `/usr/local/share` and `/usr/share`, or in
+  `$SNAPBOOT_LIB`).
+- `install` and `uninstall` need no running session: with nothing detected they use the
+  `hyprland` backend.
+
+## Porting to other compositors
+
+A backend is a bash file `backends/NAME.sh` that defines the functions below (use a
+prefix of your own, such as `sway_`, for helpers). Snapboot sources it once; `DRY=1` means
+"print what you would do, change nothing". Look at `backends/hyprland.sh` as the model.
+
+| Function | Contract |
+|---|---|
+| `WM_NOT_RUNNING` | variable: the error text when there is no session |
+| `wm_connect` | return 0 if a session can be reached (set up any socket / env), 1 if not |
+| `wm_monitors` | print a JSON array of monitors (schema below) |
+| `wm_clients` | print a JSON array of windows (schema below) |
+| `wm_active` | print the address of the focused window |
+| `wm_desktop_id MON_JSON SLOT` | the compositor's id/name of "desktop SLOT (1-10) on that monitor" |
+| `wm_desktop_slot ID` | the reverse: desktop id → slot 1-10 |
+| `wm_desktop_owner ID MONS_JSON` | description of the monitor that owns that desktop, or empty (used by `import`) |
+| `wm_monitor_order` | monitor descriptions, one per line, in the order to try as fallback (may print nothing) |
+| `wm_place ADDR MON_JSON SLOT MODE GEOM` | move the window to its desktop and set `tile` / `float` / `fullscreen`; for `float` with `GEOM` (`x y w h` in percent) call the core helper `geom_px MON_JSON "$GEOM"` for pixels; set `PLACED_WS` to the desktop id |
+| `wm_focus ADDR` | give the window the keyboard focus |
+| `wm_autostart_install BIN` / `wm_autostart_uninstall` | add / remove the line that runs `BIN apply` at login (only inside your own marker comments) |
+
+Data schema (Hyprland's JSON, so the Hyprland backend passes it through; another backend
+translates into it):
+
+- monitor: `id`, `name`, `description` (make, model, serial: the stable name), `x`, `y`,
+  `width`, `height` (pixels), `scale`, `transform`, `reserved` (`[left, top, right, bottom]`
+  bars), `activeWorkspace.id`.
+- window: `address` (stable id), `class`, `title`, `pid`, `mapped`, `floating`,
+  `fullscreen` (0 none), `workspace.id`, `monitor` (monitor id), `focusHistoryID`.
+
+What the core does with it: starts the app, waits for a new window by comparing
+`wm_clients` before and after, then calls `wm_place`. If a compositor has no native
+"window address", any stable id will do.
+
+What a port to each compositor involves, from a survey of the options (not implemented here):
+
+- **Sway** (and i3-style IPC): low difficulty, almost 1:1. Use `swaymsg` over the i3-IPC
+  socket (`$SWAYSOCK`): `-t get_outputs`, `-t get_tree`, then
+  `[con_id=N] move container to output "<make model serial>"`, `... to workspace <name>`,
+  `floating enable`, `move position X ppt Y ppt` and `resize set W ppt H ppt` (Sway already
+  speaks percentages). Workspaces are tied to outputs with `workspace N output A B`. Sway's
+  own rules (`assign`, `for_window`) already cover much of this, so the value of a port is
+  smaller there.
+- **niri**: medium. `niri msg --json windows|outputs` and actions such as
+  `MoveWindowToMonitor` and `MoveWindowToWorkspace`. Workspaces are dynamic and have no
+  fixed number, so "desktop N" has to be mapped to named workspaces. Floating windows and
+  `proportion` sizes exist.
+- **KDE Plasma / KWin**: high. There is no terminal command to move windows: a JavaScript
+  script has to be loaded into KWin over D-Bus (`org.kde.kwin.Scripting.loadScript`) and
+  talk back with the results. `sendClientToScreen`, the window's `desktops` and
+  `frameGeometry` (pixels; the percentages would be computed by Snapboot) are the
+  building blocks. Virtual desktops are shared across screens.
+- The Omarchy-only idea of per-monitor desktop blocks stays in the `hyprland` backend; other
+  compositors map "desktop N on monitor M" however they name workspaces.
+
+## Alternatives
+
+Snapboot is deliberately small and aimed at a different job; these are good tools for
+neighbouring ones.
+
+- [hyprflow](https://github.com/isorensen/hyprflow), [hyprsession](https://github.com/joshurtree/hyprsession) and
+  [hyprresume](https://github.com/IraSkyx/hyprresume) **save a snapshot of the session** and
+  bring it back later (hyprresume also rebuilds dwindle/master splits). If you want
+  "everything as I left it", they fit better. Snapboot starts from a layout you wrote, matches
+  monitors by description and has a fallback monitor, but does not remember the last session.
+- **Hyprland's own rules** (`hl.window_rule`, `hl.workspace_rule`, `exec_cmd`) are the right
+  tool when each app is simple: they place windows as they are created, with no tool at all.
+  Snapboot adds what rules do not: Omarchy's workspace blocks, starting apps in order and
+  telling windows of one app apart, geometry in percent and a fallback when a monitor is
+  missing, all in one small file. Many people will not need more than rules.
+
 ## Security note
 
 When `capture` cannot find a `.desktop` file for an app, it copies the command line of the
@@ -134,7 +234,7 @@ filled in.
 bash tests/run.sh
 ```
 
-A fake `hyprctl` (`tests/mock-hyprctl`) serves JSON copied from two real machines and
+Backend detection and the "compositor not supported" errors are covered too. A fake `hyprctl` (`tests/mock-hyprctl`) serves JSON copied from two real machines and
 logs every dispatch; `tests/mock-open` is a fake app that appears after a delay and steals
 the focus. No real window is ever opened.
 

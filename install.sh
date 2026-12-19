@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Copies snapboot to ~/.local/bin (or $PREFIX/bin). Does not touch your Hyprland config:
-# run "snapboot install" afterwards to add the login line.
+# Copies snapboot to ~/.local/bin and its backends to ~/.local/share/snapboot (or under
+# $PREFIX). Does not touch your compositor config: run "snapboot install" afterwards to
+# add the login line.
 set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-dest=${PREFIX:-$HOME/.local}/bin
-mkdir -p "$dest"
+prefix=${PREFIX:-$HOME/.local}
+dest=$prefix/bin
+lib=$prefix/share/snapboot/backends
+mkdir -p "$dest" "$lib"
 install -m 755 "$here/bin/snapboot" "$dest/snapboot"
-echo "Installed $dest/snapboot"
+install -m 644 "$here"/backends/*.sh "$lib/"
+echo "Installed $dest/snapboot and the backends in $lib"
 case ":$PATH:" in *":$dest:"*) ;; *) echo "Note: $dest is not in your PATH." ;; esac

@@ -1,24 +1,21 @@
 #!/usr/bin/env bash
 # Snapboot: open your apps at login and put each one on its monitor, desktop and
-# size. For Omarchy / Hyprland (Lua config). Needs only bash, jq and hyprctl;
-# the menu uses gum. MIT licence.
+# size. A declarative startup layout; the compositor-specific part lives in
+# backends/ (today: Hyprland / Omarchy). Needs bash and jq (+ hyprctl for the
+# Hyprland backend); the menu uses gum. MIT licence.
 set -u
 export LC_NUMERIC=C
 
 VERSION=0.1.0
-HYPRCTL=${SNAPBOOT_HYPRCTL:-hyprctl}
 XCONF=${XDG_CONFIG_HOME:-$HOME/.config}
 XSTATE=${XDG_STATE_HOME:-$HOME/.local/state}
 CONF=${SNAPBOOT_CONFIG:-$XCONF/snapboot/snapboot.conf}
 STATE_DIR=${SNAPBOOT_STATE_DIR:-$XSTATE/snapboot}
 LOG=$STATE_DIR/snapboot.log
-WS_STATE=${SNAPBOOT_WS_STATE:-$XSTATE/omarchy/monitors/workspaces}
-AUTOSTART=${SNAPBOOT_AUTOSTART:-$XCONF/hypr/autostart.lua}
 PROC=${SNAPBOOT_PROC:-/proc}
 APP_DIRS=${SNAPBOOT_APP_DIRS:-$HOME/.local/share/applications:/usr/share/applications:/usr/local/share/applications}
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
-MARK_BEGIN='-- >>> snapboot (managed by "snapboot install"; do not edit) >>>'
-MARK_END='-- <<< snapboot <<<'
+SELF_DIR=$(dirname "$SELF")
 
 # ---------------------------------------------------------------- messages ---
 # Screen texts: English is the key, Spanish the translation. Logs stay in English.
@@ -70,25 +67,68 @@ log() { [[ ${DRY:-0} == 1 ]] && return 0; mkdir -p "$STATE_DIR" 2>/dev/null || r
   printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
 say() { printf '%s\n' "$*"; log "$*"; }
 
-# --------------------------------------------------------------- hyprland ---
-hypr_env_soft() {
-  [[ -n ${SNAPBOOT_HYPRCTL:-} || -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && return 0
-  # Run from ssh or a plain terminal: use the newest Hyprland instance.
-  local d; d=$(ls -1t "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr" 2>/dev/null | head -1)
-  [[ -n $d ]] || return 1
-  export HYPRLAND_INSTANCE_SIGNATURE=$d
+# --------------------------------------------------------------- backends ---
+# One file per compositor in backends/NAME.sh, loaded with "source". The core only
+# calls the wm_* functions (see "Porting to other compositors" in the README).
+# Which one: "backend = auto|NAME" in [settings] (or SNAPBOOT_BACKEND), auto = detect.
+backend_dirs() {
+  [[ -n ${SNAPBOOT_LIB:-} ]] && echo "$SNAPBOOT_LIB"
+  echo "$SELF_DIR/../backends"; echo "$SELF_DIR/../share/snapboot/backends"
+  echo "${XDG_DATA_HOME:-$HOME/.local/share}/snapboot/backends"
+  echo /usr/local/share/snapboot/backends; echo /usr/share/snapboot/backends
 }
-hypr_env() { hypr_env_soft || die "Hyprland is not running (no HYPRLAND_INSTANCE_SIGNATURE)."; }
-monitors_json() { "$HYPRCTL" monitors -j 2>/dev/null || echo '[]'; }
-clients_json()  { "$HYPRCTL" clients -j 2>/dev/null || echo '[]'; }
-active_addr()   { "$HYPRCTL" activewindow -j 2>/dev/null | jq -r '.address? // empty' 2>/dev/null; }
-
-# A Hyprland Lua dispatch. In a dry run it is only printed.
-d() {
-  if [[ ${DRY:-0} == 1 ]]; then printf '    hyprctl dispatch %s\n' "$1"; return 0; fi
-  local out; out=$("$HYPRCTL" dispatch "$1" 2>&1)
-  [[ $out == ok* ]] || log "dispatch failed: $1 -> ${out:-no output}"
+backend_file() {  # name → path of backends/NAME.sh
+  local d; [[ $1 =~ ^[a-z0-9_-]+$ ]] || return 1
+  while IFS= read -r d; do [[ -r $d/$1.sh ]] && { echo "$d/$1.sh"; return 0; }; done < <(backend_dirs)
+  return 1
 }
+backend_available() { local d f; while IFS= read -r d; do for f in "$d"/*.sh; do [[ -r $f ]] && basename "$f" .sh; done; done < <(backend_dirs) | sort -u | paste -sd, | sed 's/,/, /g'; }
+# The compositor of this session by the variables it sets: hyprland, sway, niri, kde or "".
+detect_compositor() {
+  if [[ -n ${SNAPBOOT_HYPRCTL:-} || -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then echo hyprland
+  elif [[ -n ${SWAYSOCK:-} ]]; then echo sway
+  elif [[ -n ${NIRI_SOCKET:-} ]]; then echo niri
+  elif [[ ${XDG_CURRENT_DESKTOP:-} == *KDE* || -n ${KDE_FULL_SESSION:-} ]]; then echo kde
+  elif [[ -n $(ls -1 "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/hypr" 2>/dev/null | head -1) ]]; then echo hyprland   # ssh or a plain terminal
+  fi
+}
+BACKEND_LOADED=""
+# backend_load [nodetect]: choose and source the backend. On failure BACKEND_ERR holds the
+# message and the result is 1. nodetect = nothing detected falls back to hyprland (for
+# install / uninstall, which need no running session).
+backend_load() {
+  [[ -n $BACKEND_LOADED ]] && return 0
+  local want=${SNAPBOOT_BACKEND:-} f
+  if [[ -z $want && -r $CONF ]]; then
+    want=$(awk -F= '/^[ \t]*\[/{s=($0 ~ /^[ \t]*\[settings\]/); next} s && tolower($1) ~ /^[ \t]*backend[ \t]*$/ {v=$2; gsub(/^[ \t]+|[ \t\r]+$/, "", v); print v; exit}' "$CONF")
+  fi
+  want=${want:-auto}
+  if [[ $want == auto ]]; then
+    want=$(detect_compositor)
+    if [[ -z $want ]]; then
+      if [[ ${1:-} == nodetect ]]; then want=hyprland
+      else BACKEND_ERR=$(t "No supported compositor detected. Supported: %s. (Hyprland is not running: no HYPRLAND_INSTANCE_SIGNATURE.)" "$(backend_available)"); return 1; fi
+    fi
+  fi
+  if ! f=$(backend_file "$want"); then
+    case $want in
+      sway|niri|kde) BACKEND_ERR=$(t "%s is not supported yet (backends available: %s). See \"Porting to other compositors\" in the README." "$want" "$(backend_available)") ;;
+      *) BACKEND_ERR=$(t "Unknown backend \"%s\" (backends available: %s). Set backend = auto in [settings] to detect it." "$want" "$(backend_available)") ;;
+    esac
+    return 1
+  fi
+  # shellcheck disable=SC1090
+  source "$f"; BACKEND_LOADED=$want
+}
+# Load the backend and connect to the session; die when it cannot (wm_env) or just say no.
+wm_env_soft() { backend_load && wm_connect; }
+wm_env() {
+  backend_load || die "%s" "$BACKEND_ERR"
+  wm_connect || die "%s" "$WM_NOT_RUNNING"
+}
+monitors_json() { wm_monitors; }
+clients_json()  { wm_clients; }
+active_addr()   { wm_active; }
 
 # ---------------------------------------------------------- configuration ---
 # Config → JSON {settings:{}, apps:[{_name,_line,key:value…}]}. INI-like:
@@ -137,7 +177,7 @@ app_problems() {
 
 # With Hyprland running: monitor settings that match more than one connected monitor.
 check_monitors() {
-  hypr_env_soft || return 0
+  wm_env_soft || return 0
   local mons m a; mons=$(monitors_json); [[ $(jq 'length' <<<"$mons" 2>/dev/null) -gt 0 ]] || return 0
   while IFS= read -r m; do
     [[ -z $m ]] && continue
@@ -187,33 +227,15 @@ backup_file() {
   ls -1t "$d/$b".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
 }
 
-# Omarchy gives every monitor a block of ten workspaces (block*10+1 … block*10+10),
-# kept by the monitor's description in $WS_STATE. Slot 3 on the monitor of block 1 is
-# workspace 13. Without the state file the block is read from its current workspace.
-block_of() {
-  local mon=$1 desc name b aws
-  desc=$(jq -r '.description' <<<"$mon"); name=$(jq -r '.name' <<<"$mon")
-  if [[ -r $WS_STATE ]]; then
-    b=$(awk -F'\t' -v d="$desc" '$3==d {print $1; exit}' "$WS_STATE")
-    [[ -z $b ]] && b=$(awk -F'\t' -v n="$name" '$2==n {print $1; exit}' "$WS_STATE")
-  fi
-  if [[ -z ${b:-} ]]; then aws=$(jq -r '.activeWorkspace.id' <<<"$mon"); b=$(( (aws > 0 ? aws - 1 : 0) / 10 )); fi
-  echo "$b"
-}
-ws_id() { echo $(( $(block_of "$1") * 10 + $2 )); }
-# Reverse: workspace id → "slot" on the monitor that owns its block.
-ws_slot() { local id=$1; echo $(( id - ( (id - 1) / 10 ) * 10 )); }
-
 # The monitor that takes the apps of a monitor that is not connected.
 fallback_monitor() {
   local mons=$1 want f
   want=$(setting fallback "")
   if [[ -n $want ]]; then f=$(mon_by_desc "$mons" "$want"); [[ -n $f ]] && { echo "$f"; return; }; fi
-  if [[ -r $WS_STATE ]]; then
-    while IFS=$'\t' read -r _ _ desc; do
-      f=$(mon_by_desc "$mons" "$desc"); [[ -n $f ]] && { echo "$f"; return; }
-    done < <(sort -n "$WS_STATE")
-  fi
+  while IFS= read -r desc; do
+    [[ -z $desc ]] && continue
+    f=$(mon_by_desc "$mons" "$desc"); [[ -n $f ]] && { echo "$f"; return; }
+  done < <(wm_monitor_order)
   jq -c 'sort_by(.id)|first // empty' <<<"$mons"
 }
 
@@ -303,7 +325,7 @@ app_block() {
   fs=$(jq -r '.fullscreen' <<<"$cl"); fl=$(jq -r '.floating' <<<"$cl")
   mode=tile; [[ $fl == true ]] && mode=float; [[ $fs == 2 || $fs == 3 ]] && mode=fullscreen
   mon=$(mon_by_id "$mons" "$(jq -r '.monitor' <<<"$cl")"); desc=$(jq -r '.description' <<<"$mon")
-  ws=$(jq -r '.workspace.id' <<<"$cl"); slot=$(ws_slot "$ws")
+  ws=$(jq -r '.workspace.id' <<<"$cl"); slot=$(wm_desktop_slot "$ws")
   printf '\n# %s\n[app %s]\n' "window title when captured: ${title:0:70}" "$name"
   if [[ $how == launch ]]; then
     IFS=$'\t' read -r cmd note < <(deduce_command "$cl")
@@ -347,6 +369,8 @@ timeout = 30
 fallback =
 # Put the keyboard focus back where it was after placing each window.
 restore_focus = yes
+# Compositor backend: auto (detect it) or a name from backends/ (today: hyprland).
+backend = auto
 # Command prefix that starts apps (Omarchy: uwsm-app --). Empty = start them directly.
 launcher = uwsm-app --
 
@@ -403,7 +427,7 @@ cmd_capture() {
   while [[ $# -gt 0 ]]; do case $1 in
     --stdout) stdout=1 ;; --output) out=$2; shift ;; --skip-class) skip=$2; shift ;;
     *) die "Unknown command: %s" "$1" ;; esac; shift; done
-  hypr_env
+  wm_env
   local mons cls list n=0 i name cl how
   mons=$(monitors_json); cls=$(clients_json | capturable "$skip")
   declare -A seen_slug=() seen_class=() ; CLASS_COUNT=()
@@ -442,7 +466,7 @@ cmd_init() {
 cmd_add() {
   local delay=0 prev=0 a
   while [[ $# -gt 0 ]]; do case $1 in --delay) delay=$2; shift ;; --previous) prev=1 ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
-  hypr_env
+  wm_env
   [[ $delay -gt 0 ]] && sleep "$delay"
   local cl
   if [[ $prev == 1 ]]; then cl=$(clients_json | jq -c '[.[]|select(.focusHistoryID==1)]|first // empty')
@@ -482,7 +506,7 @@ cmd_import() {
   local src=${SNAPBOOT_IMPORT_DEFAULT:-$XCONF/omarchy/escritorios.conf} out=$CONF stdout=0
   while [[ $# -gt 0 ]]; do case $1 in --stdout) stdout=1 ;; --output) out=$2; shift ;; *) src=$1 ;; esac; shift; done
   [[ -r $src ]] || die "No such entry: %s" "$src"
-  local mons=[]; hypr_env_soft && mons=$(monitors_json)
+  local mons=[]; wm_env_soft && mons=$(monitors_json)
   local text n=0 ws cls cmd name b slot desc i
   declare -A seen=()
   text=$(printf '# Imported from %s on %s\n\n%s\n' "$src" "$(date '+%F %T')" "$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')")
@@ -493,11 +517,7 @@ cmd_import() {
     text+=$'\n'"[app $name]"$'\n'"command = $cmd"$'\n'"class = $cls"$'\n'
     if [[ $ws == - ]]; then text+="place = no"$'\n'
     else
-      b=$(( (ws - 1) / 10 )); slot=$(( ws - b * 10 )); desc=""
-      [[ -r $WS_STATE ]] && desc=$(awk -F'\t' -v b="$b" '$1==b {print $3; exit}' "$WS_STATE")
-      if [[ -z $desc ]]; then   # live fallback: whichever monitor shows a workspace of that block
-        desc=$(jq -r --argjson lo $((b*10+1)) --argjson hi $((b*10+10)) '[.[]|select(.activeWorkspace.id>=$lo and .activeWorkspace.id<=$hi)]|first|.description // empty' <<<"$mons")
-      fi
+      slot=$(wm_desktop_slot "$ws"); desc=$(wm_desktop_owner "$ws" "$mons")
       if [[ -z $desc ]]; then desc="TODO"; echo "snapboot: $(t "Cannot resolve the monitor of workspace %s" "$ws")" >&2; fi
       text+="monitor = $desc"$'\n'"desktop = $slot"$'\n'"mode = tile"$'\n'
     fi
@@ -515,30 +535,6 @@ matching() {  # class_rx title_rx → addresses of live windows (sorted)
   clients_json | jq -r --arg c "$1" --arg t "$2" '.[] | select((.mapped // true) and (.class|test($c)) and ($t=="" or (.title|test($t)))) | .address' | sort
 }
 unclaimed() { local a; while IFS= read -r a; do [[ -n $a && -z ${CLAIMED[$a]:-} ]] && echo "$a"; done; }
-
-place_window() {  # addr monitor_json slot mode geometry
-  local addr=$1 mon=$2 slot=$3 mode=$4 geom=$5 ws w fl=false fs=0 cur px
-  ws=$(ws_id "$mon" "$slot"); w="window = \"address:$addr\""
-  cur=$(clients_json | jq -c --arg a "$addr" '[.[]|select(.address==$a)]|first // {}')
-  fl=$(jq -r '.floating // false' <<<"$cur"); fs=$(jq -r '.fullscreen // 0' <<<"$cur")
-  d "hl.dsp.window.move({ workspace = \"$ws\", follow = false, $w })"
-  case $mode in
-    tile)
-      [[ $fs == 2 || $fs == 3 ]] && d "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"unset\", $w })"
-      [[ $fl == true ]] && d "hl.dsp.window.float({ action = \"off\", $w })" ;;
-    float)
-      [[ $fl == true ]] || d "hl.dsp.window.float({ action = \"on\", $w })"
-      if [[ -n $geom ]]; then
-        px=$(geom_px "$mon" "$geom"); local X Y W H; read -r X Y W H <<<"$px"
-        d "hl.dsp.window.resize({ $w, x = $W, y = $H, relative = false })"
-        d "hl.dsp.window.move({ $w, x = $X, y = $Y, relative = false })"
-      fi ;;
-    fullscreen)
-      [[ $fl == true ]] && d "hl.dsp.window.float({ action = \"off\", $w })"
-      d "hl.dsp.window.fullscreen({ mode = \"fullscreen\", action = \"set\", $w })" ;;
-  esac
-  PLACED_WS=$ws
-}
 
 fld() { jq -r --arg k "$1" --arg d "${2:-}" '.[$k] // $d' <<<"$APP"; }
 # Open one entry and place its window. Echoes one status line.
@@ -581,8 +577,8 @@ apply_app() {
 
   if [[ ${DRY:-0} == 1 ]]; then
     [[ -n $adopted ]] && printf '[%s] already open: would reuse window %s\n' "$name" "$win"
-    place_window "${win:-NEW-WINDOW}" "$mon" "$desk" "$mode" "$geom"
-    echo "    -> monitor $(jq -r '.name' <<<"$mon") (desktop $desk = workspace $(ws_id "$mon" "$desk")), $mode${geom:+, geometry $geom %}"
+    wm_place "${win:-NEW-WINDOW}" "$mon" "$desk" "$mode" "$geom"
+    echo "    -> monitor $(jq -r '.name' <<<"$mon") (desktop $desk = workspace $(wm_desktop_id "$mon" "$desk")), $mode${geom:+, geometry $geom %}"
     return
   fi
 
@@ -604,15 +600,15 @@ apply_app() {
   if [[ -z $win ]]; then say "[$name] no window after ${tmo}s, skipped"; return; fi
   CLAIMED[$win]=1
   local prev="" ws; prev=$(active_addr)
-  place_window "$win" "$mon" "$desk" "$mode" "$geom"; ws=$PLACED_WS
-  [[ $(setting restore_focus yes) == yes && -n $prev && $prev != "$win" ]] && d "hl.dsp.focus({ window = \"address:$prev\" })"
+  wm_place "$win" "$mon" "$desk" "$mode" "$geom"; ws=$PLACED_WS
+  [[ $(setting restore_focus yes) == yes && -n $prev && $prev != "$win" ]] && wm_focus "$prev"
   say "[$name] ok: ${adopted:+reused window }$win -> $(jq -r '.name' <<<"$mon") workspace $ws ($mode)${fb:+, fallback monitor}"
 }
 
 cmd_apply() {
   DRY=0; local only="" lock
   while [[ $# -gt 0 ]]; do case $1 in --dry-run|-n) DRY=1 ;; --only) only=$2; shift ;; *) die "Unknown command: %s" "$1" ;; esac; shift; done
-  hypr_env; load_conf
+  wm_env; load_conf
   local problems; problems=$(validate_conf); if [[ -n $problems ]]; then printf '%s\n' "$problems" >&2; fi
   if [[ $DRY == 0 ]]; then
     exec 9>"${XDG_RUNTIME_DIR:-/tmp}/snapboot.lock"; flock -n 9 || die "Another snapboot is already running."
@@ -627,7 +623,7 @@ cmd_apply() {
   [[ -n $only && $n -eq 0 ]] && die "No such entry: %s" "$only"
   if [[ $DRY == 0 ]]; then
     # Apps that place themselves (place = no) may take the focus when they open.
-    [[ $(setting restore_focus yes) == yes && -n $first && $(active_addr) != "$first" ]] && d "hl.dsp.focus({ window = \"address:$first\" })"
+    [[ $(setting restore_focus yes) == yes && -n $first && $(active_addr) != "$first" ]] && wm_focus "$first"
     log "== apply end"
   fi
   return 0
@@ -635,22 +631,11 @@ cmd_apply() {
 
 # ------------------------------------------------------- install / uninstall ---
 cmd_install() {
-  mkdir -p "$(dirname "$AUTOSTART")"; [[ -e $AUTOSTART ]] || : >"$AUTOSTART"
-  if grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then t "Already installed in %s\n" "$AUTOSTART"; return 0; fi
-  grep -q 'escritorios-restaurar' "$AUTOSTART" && t "Warning: %s also starts escritorios-restaurar; remove that line or apps will open twice.\n" "$AUTOSTART"
+  backend_load nodetect || die "%s" "$BACKEND_ERR"
   local bin=$SELF; command -v snapboot >/dev/null 2>&1 && bin=$(command -v snapboot)
-  [[ -s $AUTOSTART && $(tail -c1 "$AUTOSTART" | wc -l) -eq 0 ]] && echo >>"$AUTOSTART"
-  { echo "$MARK_BEGIN"; printf 'o.exec_on_start(%s)\n' "\"$bin apply\""; echo "$MARK_END"; } >>"$AUTOSTART"
-  t "Installed: autostart line added to %s\n" "$AUTOSTART"
+  wm_autostart_install "$bin"
 }
-cmd_uninstall() {
-  if [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then
-    cp -f "$AUTOSTART" "$AUTOSTART.snapboot-bak"
-    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$AUTOSTART" >"$AUTOSTART.tmp" && mv -f "$AUTOSTART.tmp" "$AUTOSTART"
-    rm -f "$AUTOSTART.snapboot-bak"
-    t "Uninstalled: autostart line removed from %s\n" "$AUTOSTART"
-  else t "Nothing to uninstall in %s\n" "$AUTOSTART"; fi
-}
+cmd_uninstall() { backend_load nodetect || die "%s" "$BACKEND_ERR"; wm_autostart_uninstall; }
 
 # --------------------------------------------------------------------- menu ---
 cmd_menu() {
@@ -692,7 +677,7 @@ snapboot $VERSION - open your apps at login and place each window.
                                   convert Omarchy's escritorios.conf
   snapboot menu                   interactive menu (gum)
   snapboot init                   create an example configuration
-  snapboot install | uninstall    add / remove the autostart line (~/.config/hypr/autostart.lua)
+  snapboot install | uninstall    add / remove the login autostart line (Hyprland: ~/.config/hypr/autostart.lua)
 
 Configuration: $CONF
 Log:           $LOG
