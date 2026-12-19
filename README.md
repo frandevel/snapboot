@@ -161,6 +161,12 @@ What the core does with it: starts the app, waits for a new window by comparing
 `wm_clients` before and after, then calls `wm_place`. If a compositor has no native
 "window address", any stable id will do.
 
+Planned order: Hyprland (done) → Sway / i3 (one i3-IPC backend can serve both) → niri → KDE
+→ GNOME. The interface is inspired by the `WMBackend` of
+[tileroot](https://github.com/Hinikaa/tileroot) (MIT), which also puts one backend per
+compositor behind a small common interface and detects the desktop on its own; no code was
+copied.
+
 What a port to each compositor involves, from a survey of the options (not implemented here):
 
 - **Sway** (and i3-style IPC): low difficulty, almost 1:1. Use `swaymsg` over the i3-IPC
@@ -176,9 +182,17 @@ What a port to each compositor involves, from a survey of the options (not imple
   `proportion` sizes exist.
 - **KDE Plasma / KWin**: high. There is no terminal command to move windows: a JavaScript
   script has to be loaded into KWin over D-Bus (`org.kde.kwin.Scripting.loadScript`) and
-  talk back with the results. `sendClientToScreen`, the window's `desktops` and
-  `frameGeometry` (pixels; the percentages would be computed by Snapboot) are the
-  building blocks. Virtual desktops are shared across screens.
+  talk back with the results. Instead of writing those scripts by hand, a backend can call
+  [kdotool](https://github.com/jinliu/kdotool) (Apache-2.0, Plasma 6), which generates them.
+  Moving a window to another screen still has to be checked. `sendClientToScreen`, the
+  window's `desktops` and `frameGeometry` (pixels; the percentages would be computed by
+  Snapboot) are the underlying pieces. Virtual desktops are shared across screens.
+- **GNOME Shell (45-51)**: it has no command-line window control either. A backend can
+  depend on the [window-calls](https://github.com/ickyicky/window-calls) extension, which
+  exposes `List`, `MoveToWorkspace`, `Move`, `Resize` and `MoveResize` over D-Bus. It has no
+  licence file, so it can only be a dependency the user installs: its code must not be
+  copied into Snapboot. It reads the monitor of each window, but changing monitor has to
+  be checked.
 - The Omarchy-only idea of per-monitor desktop blocks stays in the `hyprland` backend; other
   compositors map "desktop N on monitor M" however they name workspaces.
 
@@ -192,6 +206,11 @@ neighbouring ones.
   bring it back later (hyprresume also rebuilds dwindle/master splits). If you want
   "everything as I left it", they fit better. Snapboot starts from a layout you wrote, matches
   monitors by description and has a fallback monitor, but does not remember the last session.
+- [tileroot](https://github.com/Hinikaa/tileroot) (Sway, i3, Hyprland) is the closest in
+  spirit on the multi-compositor side: one backend per compositor and a `dump` / `restore`
+  workflow. It matches monitors by port and windows by class, and it saves a snapshot;
+  Snapboot starts from a layout you write and matches monitors by description. Its backend
+  interface was a reference for ours.
 - **Hyprland's own rules** (`hl.window_rule`, `hl.workspace_rule`, `exec_cmd`) are the right
   tool when each app is simple: they place windows as they are created, with no tool at all.
   Snapboot adds what rules do not: Omarchy's workspace blocks, starting apps in order and
