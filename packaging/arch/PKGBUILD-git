@@ -1,5 +1,5 @@
 # Paquete Arch Linux / Omarchy para Snapboot (desarrollo, última versión de git).
-# Maintainer: TODO (nombre y contacto del mantenedor)
+# Maintainer: frandevel <f.serrano@devel.es>
 
 pkgname=snapboot-git
 pkgver=0.1.0
