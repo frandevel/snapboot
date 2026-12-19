@@ -352,7 +352,7 @@ Snapboot uses [semantic versioning](https://semver.org/), applied **per release,
 commit**. Every release has a normal MAJOR.MINOR.PATCH number; there are no `-beta` or `-rc`
 suffixes. Whether a release is beta or stable depends on the channel it is published in,
 not on its number. While the version is below 1.0: a new feature raises the second number
-(0.1.0 → 0.2.0) and a fix raises the third (0.1.0 → 0.1.1). The first release will be
+(0.1.0 → 0.2.0) and a fix raises the third (0.1.0 → 0.1.1). The first release was
 `v0.1.0`. What changed in each release is in [CHANGELOG.md](CHANGELOG.md); unreleased work is
 listed under «Unreleased».
 

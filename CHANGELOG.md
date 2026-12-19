@@ -6,6 +6,8 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-20
+
 ### Added
 
 - App launcher at login: opens each app and puts it on its monitor, desktop and size (tiled, floating or fullscreen).
@@ -34,3 +36,6 @@ the «Versions» section of the README.
 - In the configurator, Delete removes the selected app instead of erasing letters of its name; inside a text field, Delete and Backspace still edit.
 - Opening an app's detail no longer leaves the cursor in the «Name» field (only when adding a new app).
 - When it finishes, the focus always returns to the right window, even if the last app is slow to open.
+
+[Unreleased]: https://github.com/frandevel/snapboot/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/frandevel/snapboot/releases/tag/v0.1.0
