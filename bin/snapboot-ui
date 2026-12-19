@@ -79,6 +79,11 @@ ES = {
     "Space": "Espacio",
     "TRIAL": "ENSAYO",
     "nothing is opened or moved": "no se abre ni se mueve nada",
+    "Drop on a monitor or a desktop number": "Soltar sobre un monitor o un número de escritorio",
+    "Drop on %s · desk %d · %s": "Soltar en %s · esc %d · %s",
+    "%s takes the whole screen": "%s ocuparía toda la pantalla",
+    "%s goes to %d %%": "%s pasaría al %d %%",
+    "%d tiled apps": "%d apps en mosaico",
     "%d ready": "%d listas", "%d warning(s)": "%d aviso(s)", "%d reused": "%d reutilizadas",
     "%d disabled": "– %d desactivada(s)", "%d error(s)": "%d error(es)",
     "ready": "listo", "will be reused: it is already open": "ya está abierta: se reutiliza",
@@ -610,6 +615,17 @@ if HAVE_GTK:
             click = Gtk.GestureClick()
             click.connect("pressed", self.on_click)
             self.add_controller(click)
+            self.drag = None
+            self.rects = []
+            self.areas = {}
+            gd = Gtk.GestureDrag()
+            gd.connect("drag-begin", self.on_drag_begin)
+            gd.connect("drag-update", self.on_drag_update)
+            gd.connect("drag-end", self.on_drag_end)
+            self.add_controller(gd)
+            mv = Gtk.EventControllerMotion()
+            mv.connect("motion", self.on_motion)
+            self.add_controller(mv)
 
         # -- geometry --
         def monitors(self):
@@ -695,8 +711,10 @@ if HAVE_GTK:
                 self.text(cr, T("No compositor connected"), 30, 30, 12, "muted")
                 return
             sel = self.win.selected_app()
+            self.rects = lay
             for m, r in lay:
                 self.draw_monitor(cr, m, r, sel)
+            self.draw_drag(cr)
             self.text(cr, T("scale 1 : %s · real size of each monitor", ("%.1f" % (1 / self.scale)).rstrip("0").rstrip(".")),
                       W - 380 - self.PAD, H - 22, 8, "dim", w=380, align="right")
             orphans = self.win.orphans()
@@ -716,8 +734,8 @@ if HAVE_GTK:
             res = "%dx%d · %s" % (m.get("width", 0), m.get("height", 0), aspect_label(*logical_size(m)))
             hy = (y + h + 4) if key in self.below else (y - self.HEAD)
             lw, _ = self.text(cr, name, x, hy + 2, 10, "text", True, w=w)
-            if lw + 12 + 8 * len(res) * 0.62 < w:
-                self.text(cr, res, x + w - 8 * len(res) * 0.62 - 2, hy + 5, 8, "muted")
+            if lw + 12 + 8 * len(res) * 0.72 < w:
+                self.text(cr, res, x + w - 8 * len(res) * 0.72 - 2, hy + 5, 8, "muted")
             sz = max(10, min(24, (w + 3) / 10.0 - 3))
             sx = x
             used = {app_desktop(a) for a in self.win.apps_on(m)}
@@ -748,6 +766,7 @@ if HAVE_GTK:
             cr.set_line_width(2 if is_sel_mon else 1.5)
             cr.stroke()
             ux, uy, uw, uh = self.usable(m, r)
+            self.areas[key] = (ux, uy, uw, uh)
             if uy > y + 1:
                 rgb(cr, PALETTE["row"], 0.6)
                 cr.rectangle(x + 2, y + 2, w - 4, max(0, uy - y - 2))
@@ -776,7 +795,7 @@ if HAVE_GTK:
             selected = a is sel
             if w < 6 or h < 6:
                 return
-            if mode == "float" and on:       # shadow
+            if mode in ("float", "ghost") and on:       # shadow
                 rounded(cr, x + 3, y + 5, w, h, 7)
                 rgb(cr, "#000000", 0.35)
                 cr.fill()
@@ -810,7 +829,9 @@ if HAVE_GTK:
                 self.text(cr, sub, x + 10, y + 38, 8, "muted" if on else "dim", w=max(10, w - 20))
             self.hits.append((x, y, w, h, "app", a))
             if selected and mode == "float":
-                for hx, hy in ((x, y), (x + w / 2, y), (x + w, y), (x, y + h / 2), (x + w, y + h / 2), (x, y + h), (x + w / 2, y + h), (x + w, y + h)):
+                for hx, hy, hd in ((x, y, "nw"), (x + w / 2, y, "n"), (x + w, y, "ne"), (x, y + h / 2, "w"), (x + w, y + h / 2, "e"),
+                                   (x, y + h, "sw"), (x + w / 2, y + h, "s"), (x + w, y + h, "se")):
+                    self.hits.append((hx - 6, hy - 6, 12, 12, "handle", (a, hd)))
                     rgb(cr, PALETTE["bg"])
                     cr.rectangle(hx - 3, hy - 3, 6, 6)
                     cr.fill_preserve()
@@ -824,6 +845,186 @@ if HAVE_GTK:
                     rgb(cr, PALETTE["accent"])
                     cr.fill()
                     self.text(cr, label, x + w - 96, y + h - 25, 8, "bg", True, w=84, align="center")
+
+        # -- drag: move between monitors/desktops, move and resize floating cards --
+        CURSORS = {"nw": "nw-resize", "n": "n-resize", "ne": "ne-resize", "w": "w-resize", "e": "e-resize", "sw": "sw-resize", "s": "s-resize", "se": "se-resize"}
+
+        def hit_at(self, x, y, kinds=None):
+            for hx, hy, hw, hh, kind, data in reversed(self.hits):
+                if (kinds is None or kind in kinds) and hx <= x <= hx + hw and hy <= y <= hy + hh:
+                    return kind, data, (hx, hy, hw, hh)
+            return None
+
+        def on_motion(self, ctl, x, y):
+            if self.drag:
+                return
+            h = self.hit_at(x, y, ("handle", "app"))
+            name = None
+            if h and h[0] == "handle":
+                name = self.CURSORS[h[1][1]]
+            elif h:
+                name = "grab"
+            self.set_cursor_from_name(name)
+
+        def monitor_at(self, x, y):
+            for m, r in self.rects:
+                if r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]:
+                    return m
+            return None
+
+        def target_at(self, x, y):
+            """(monitor, desktop) under the pointer: a desktop chip or a monitor frame."""
+            h = self.hit_at(x, y, ("desk",))
+            if h:
+                key, d = h[1]
+                m = next((m for m, _ in self.rects if self.mkey(m) == key), None)
+                if m is not None:
+                    return m, d
+            m = self.monitor_at(x, y)
+            if m is not None:
+                return m, self.shown_desktop(m)
+            return None
+
+        def on_drag_begin(self, gesture, x, y):
+            h = self.hit_at(x, y, ("handle", "app"))
+            self.drag = None
+            if not h:
+                return
+            kind, data, box = h
+            if kind == "handle":
+                a, d = data
+                g = parse_geometry(a.get("geometry"))
+                m = self.win.monitor_of(a)
+                if not g or m is None:
+                    return
+                self.drag = {"kind": "resize", "app": a, "dir": d, "g0": list(g), "area": self.areas[self.mkey(m)], "x0": x, "y0": y, "moved": False}
+            else:
+                a = data
+                self.win.select_app(a)
+                m = self.win.monitor_of(a)
+                g = parse_geometry(a.get("geometry"))
+                self.drag = {"kind": "move", "app": a, "box": box, "x0": x, "y0": y, "px": x, "py": y, "g0": list(g) if g else None,
+                             "mon0": m, "desk0": app_desktop(a), "target": None, "moved": False, "live": False}
+
+        def on_drag_update(self, gesture, dx, dy):
+            d = self.drag
+            if not d:
+                return
+            if abs(dx) + abs(dy) < 4 and not d["moved"]:
+                return
+            d["moved"] = True
+            a = d["app"]
+            if d["kind"] == "resize":
+                ux, uy, uw, uh = d["area"]
+                ddx, ddy = dx / uw * 100, dy / uh * 100
+                x, y, w, h = d["g0"]
+                dr = d["dir"]
+                if "e" in dr:
+                    w = w + ddx
+                if "w" in dr:
+                    x, w = x + ddx, w - ddx
+                if "s" in dr:
+                    h = h + ddy
+                if "n" in dr:
+                    y, h = y + ddy, h - ddy
+                w, h = max(5, w), max(5, h)
+                if "w" in dr:
+                    x = d["g0"][0] + d["g0"][2] - w
+                if "n" in dr:
+                    y = d["g0"][1] + d["g0"][3] - h
+                x, y = max(0, min(100 - w, x)), max(0, min(100 - h, y))
+                w, h = min(w, 100 - x), min(h, 100 - y)
+                self.win.set_geometry_live(a, [round(x), round(y), round(w), round(h)])
+                return
+            px, py = d["x0"] + dx, d["y0"] + dy
+            d["px"], d["py"] = px, py
+            tgt = self.target_at(px, py)
+            d["target"] = tgt
+            same = tgt is not None and tgt[0] is d["mon0"] and tgt[1] == d["desk0"]
+            if same and app_mode(a) == "float" and d["g0"]:
+                ux, uy, uw, uh = self.areas[self.mkey(tgt[0])]
+                x, y, w, h = d["g0"]
+                nx = max(0, min(100 - w, x + dx / uw * 100))
+                ny = max(0, min(100 - h, y + dy / uh * 100))
+                d["live"] = True
+                self.win.set_geometry_live(a, [round(nx), round(ny), w, h])
+            else:
+                d["live"] = False
+            self.queue_draw()
+
+        def on_drag_end(self, gesture, dx, dy):
+            d, self.drag = self.drag, None
+            self.queue_draw()
+            if not d or not d["moved"] or d["kind"] != "move":
+                return
+            tgt = d["target"]
+            a = d["app"]
+            if tgt is None or d["live"]:
+                return
+            m, desk = tgt
+            geom = None
+            if app_mode(a) == "float":
+                g = d["g0"] or [10, 10, 50, 50]
+                ux, uy, uw, uh = self.areas[self.mkey(m)]
+                if self.monitor_at(d["px"], d["py"]) is m:
+                    x = (d["px"] - ux) / uw * 100 - g[2] / 2
+                    y = (d["py"] - uy) / uh * 100 - 5
+                    g = [round(max(0, min(100 - g[2], x))), round(max(0, min(100 - g[3], y))), g[2], g[3]]
+                geom = g
+            self.win.drop_app(a, m, desk, geom)
+
+        def drop_hint(self, d):
+            tgt = d["target"]
+            a = d["app"]
+            if tgt is None:
+                return T("Drop on a monitor or a desktop number")
+            m, desk = tgt
+            mode = app_mode(a)
+            txt = T("Drop on %s · desk %d · %s", mon_label(m.get("description") or m.get("name", "?")), desk, T(mode))
+            if mode == "tile":
+                n = len([o for o in self.win.apps_on(m) if app_desktop(o) == desk and app_mode(o) == "tile" and o is not a]) + 1
+                txt += "\n" + (T("%s takes the whole screen", display_name(a.name)) if n == 1 else
+                              T("%s goes to %d %%", display_name(a.name), 50) if n == 2 else T("%d tiled apps", n))
+            return txt
+
+        def draw_drag(self, cr):
+            d = self.drag
+            if not d or d["kind"] != "move" or not d["moved"]:
+                return
+            tgt = d["target"]
+            if tgt is not None:
+                m, desk = tgt
+                r = next(r for mm, r in self.rects if mm is m)
+                rounded(cr, r[0] - 2, r[1] - 2, r[2] + 4, r[3] + 4, 8)
+                rgb(cr, PALETTE["accent"])
+                cr.set_line_width(2)
+                cr.set_dash([6, 4])
+                cr.stroke()
+                cr.set_dash([])
+                for hx, hy, hw, hh, kind, data in self.hits:
+                    if kind == "desk" and data == (self.mkey(m), desk):
+                        rounded(cr, hx - 2, hy - 2, hw + 4, hh + 4, 4)
+                        rgb(cr, PALETTE["accent"])
+                        cr.set_line_width(2)
+                        cr.stroke()
+            if not d["live"]:
+                bx, by, bw, bh = d["box"]
+                bw, bh = min(bw, 150), min(bh, 70)
+                gx, gy = d["px"] - bw / 2, d["py"] - 14
+                self.draw_card(cr, d["app"], (gx, gy, bw, bh), d["app"], "ghost")
+                self.hits = [h for h in self.hits if h[1] != gx]   # the ghost is not a target
+            hint = self.drop_hint(d).split("\n")
+            wid = max(len(l) for l in hint) * 7 + 20
+            hx = max(6, min(self.get_width() - wid - 6, d["px"] + 16))
+            hy = max(6, min(self.get_height() - 24 - 16 * len(hint), d["py"] + 22))
+            rounded(cr, hx, hy, wid, 12 + 16 * len(hint), 6)
+            rgb(cr, "#0c1330", 0.96)
+            cr.fill_preserve()
+            rgb(cr, PALETTE["accent"])
+            cr.set_line_width(1)
+            cr.stroke()
+            for i, l in enumerate(hint):
+                self.text(cr, l, hx + 10, hy + 6 + 16 * i, 9, "text" if i == 0 else "muted", i == 0)
 
         # -- input --
         def on_click(self, gesture, n, x, y):
@@ -1600,6 +1801,25 @@ if HAVE_GTK:
             if self.stack.get_visible_child_name() == "detail":
                 self.fill_detail()
 
+        def set_geometry_live(self, a, g):
+            """Used while dragging: the file text follows the card."""
+            a.set("geometry", fmt_geometry(g))
+            self.geom_memory[a.name] = list(g)
+            self.changed(a)
+            if self.stack.get_visible_child_name() == "detail" and a is self.sel:
+                self.fill_detail()
+
+        def drop_app(self, a, m, desk, geom):
+            a.set("monitor", m.get("description") or m.get("name"))
+            a.set("desktop", str(desk))
+            if geom is not None:
+                a.set("geometry", fmt_geometry(geom))
+                self.geom_memory[a.name] = list(geom)
+            self.changed(a)
+            self.select_app(a)
+            if self.stack.get_visible_child_name() == "detail":
+                self.fill_detail()
+
         def nudge(self, dx, dy, resize):
             a = self.sel
             if a is None or app_mode(a) != "float":
@@ -2096,6 +2316,10 @@ if HAVE_GTK:
             elif op == "dump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     f.write(self.cfg.dump())
+            elif op == "drag":       # drag NAME MONITOR-TEXT DESK  (as the mouse would)
+                self.autodrag(args[0], args[1], int(args[2]), args[3] if len(args) > 3 else "all")
+            elif op == "resize":     # resize NAME DIR DX DY (pixels on the canvas)
+                self.autoresize(args[0], args[1], float(args[2]), float(args[3]))
             elif op == "trialdump":
                 with open(args[0], "w", encoding="utf-8") as f:
                     json.dump(self.trial, f)
@@ -2105,6 +2329,30 @@ if HAVE_GTK:
                 return False
             GLib.timeout_add(delay, self.autorun_step)
             return False
+
+        def autodrag(self, name, mon, desk, phase="all"):
+            cv = self.canvas
+            a = next(x for x in self.cfg.apps if x.name == name)
+            card = next(h for h in cv.hits if h[4] == "app" and h[5] is a)
+            x0, y0 = card[0] + card[2] / 2, card[1] + card[3] / 2
+            target = next(h for h in cv.hits if h[4] == "desk" and mon.lower() in h[5][0].lower() and h[5][1] == desk)
+            x1, y1 = target[0] + target[2] / 2, target[1] + target[3] / 2
+            if cv.monitor_at(x0, y0) is None:
+                return
+            if phase in ("all", "hold"):
+                cv.on_drag_begin(None, x0, y0)
+                cv.on_drag_update(None, x1 - x0, y1 - y0)
+            if phase in ("all", "end"):
+                cv.on_drag_end(None, x1 - x0, y1 - y0)
+
+        def autoresize(self, name, d, dx, dy):
+            cv = self.canvas
+            a = next(x for x in self.cfg.apps if x.name == name)
+            hd = next(h for h in cv.hits if h[4] == "handle" and h[5][0] is a and h[5][1] == d)
+            x0, y0 = hd[0] + 6, hd[1] + 6
+            cv.on_drag_begin(None, x0, y0)
+            cv.on_drag_update(None, dx, dy)
+            cv.on_drag_end(None, dx, dy)
 
         def answer_dialog(self, resp):
             for w in iter_children(self):

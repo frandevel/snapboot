@@ -515,6 +515,12 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: Ctrl+S leaves a backup" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* 2>/dev/null | head -1)"
   check "GUI: Try shows the dry-run result" test "$(jq -r '.apps|length' "$T/trial.json")" = 8
   check "GUI: Try opened nothing" test ! -s "$MOCK_DIR/dispatch.log" -a ! -s "$MOCK_DIR/launched.log"
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"
+  SNAPBOOT_UI_AUTORUN="wait 600;drag calc 0005C886 2;wait 200;resize calc se 40 30;wait 100;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: dragging a card to another monitor and desktop moves the entry" bash -c "sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^monitor = .*0005C886' && sed -n '/^\[app calc\]/,/^\[app video\]/p' $SNAPBOOT_CONFIG | grep -q '^desktop = 2'"
+  check "GUI: dragging a handle resizes a floating card" bash -c "g=\$(sed -n 's/^geometry = //p' $SNAPBOOT_CONFIG); set -- \$g; test \$3 -gt 40 -a \$4 -gt 45"
+  check "GUI: the drag run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   unset SNAPBOOT_BIN GSK_RENDERER LIBGL_ALWAYS_SOFTWARE
 else
   echo "  (skipped: needs xvfb-run and python-gobject with GTK 4 and libadwaita)"
