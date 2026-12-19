@@ -23,6 +23,10 @@ the «Versions» section of the README.
 - A warning when the browser restores its last session and may open extra windows.
 - «+ Add app» opens a picker like the Omarchy launcher: search your installed apps (web apps and Flatpak included) or your open windows, and Snapboot fills in the command and the window class for you. «Custom…» still lets you write the command yourself.
 
+### Changed
+
+- The example configuration is now generic.
+
 ### Fixed
 
 - Capturing or adding an app no longer includes Snapboot's own window.

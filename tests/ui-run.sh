@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs snapboot-ui headless (Xvfb) with the fake hyprctl and generic data.
-# Usage: tests/ui-run.sh AUTORUN-SCRIPT [aurora|razer]   (needs xvfb-run and python-gobject)
+# Usage: tests/ui-run.sh AUTORUN-SCRIPT [aurora|laptop]   (needs xvfb-run and python-gobject)
 source "$(dirname "$0")/lib.sh"
 ${2:-aurora}
 SNAPBOOT_CONFIG=$T/conf/snapboot.conf

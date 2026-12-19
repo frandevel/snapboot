@@ -32,7 +32,7 @@ mode = tile
 [app chrome]   
 command = chrome
 class = ^chrome$
-monitor = DELL
+monitor = Example Monitor
 desktop = 1
 mode = float
 geometry = 10 10 50 50
@@ -89,13 +89,13 @@ check("settings section is created on top when missing", c.dump().startswith("[s
 c.set_setting("startup_delay", "")
 check("empty setting is removed", "startup_delay" not in c.dump())
 # monitors and layout
-mons = [{"name": "DP-1", "description": "Dell Inc. DELL S3425DW 5L0QR44", "x": 0, "y": 0, "width": 3440, "height": 1440, "scale": 1, "transform": 0},
-        {"name": "eDP-1", "description": "Samsung Display Corp. 0x41AB", "x": 3440, "y": 0, "width": 2560, "height": 1600, "scale": 1.25, "transform": 0}]
-check("monitor label drops vendor and serial", U.mon_label(mons[0]["description"]) == "DELL S3425DW")
-check("label that would be only a serial keeps the full description", U.mon_label("Samsung Display Corp. 0x41AB") == "Samsung Display Corp. 0x41AB")
+mons = [{"name": "DP-1", "description": "Example Corp. Example Monitor 27 0000001", "x": 0, "y": 0, "width": 3440, "height": 1440, "scale": 1, "transform": 0},
+        {"name": "eDP-1", "description": "Example Corp. Laptop Panel", "x": 3440, "y": 0, "width": 2560, "height": 1600, "scale": 1.25, "transform": 0}]
+check("monitor label drops vendor and serial", U.mon_label(mons[0]["description"]) == "Example Monitor 27")
+check("label that would be only a serial keeps the full description", U.mon_label("Example Corp. 0x1A2B") == "Example Corp. 0x1A2B")
 check("logical size uses the scale", U.logical_size(mons[1]) == (2048, 1280))
 check("aspect", U.aspect_label(3440, 1440) == "21:9" and U.aspect_label(2560, 1600) == "16:10")
-check("match by substring, case-insensitive", U.match_monitor(mons, "dell s3425dw")["name"] == "DP-1")
+check("match by substring, case-insensitive", U.match_monitor(mons, "example monitor 27")["name"] == "DP-1")
 check("match by port name", U.match_monitor(mons, "eDP-1")["name"] == "eDP-1")
 check("no match", U.match_monitor(mons, "nothing") is None)
 r = U.tile_rects(2, (0, 0, 100, 50))

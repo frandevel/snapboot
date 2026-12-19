@@ -4,7 +4,7 @@
 
 A **declarative startup layout for Omarchy (Hyprland)**. Today only Omarchy / Hyprland is
 supported. You write down (or capture once, then edit) what you
-want: "Chrome on the Dell, desktop 2, tiled; the calculator floating at the right". At
+want: "Chrome on the external monitor, desktop 2, tiled; the calculator floating at the right". At
 login Snapboot opens those apps and puts every window where you said: which monitor, which
 desktop, tiled, floating (with size and position) or fullscreen. It is not a "session
 restore": it does not remember whatever was open last time, it builds the layout you
@@ -154,7 +154,7 @@ lists all keys.
 [settings]
 startup_delay = 3       # seconds to let the session settle
 timeout = 30            # default seconds to wait for each window
-fallback = Dell Inc. DELL S3425DW 5L0QR44   # monitor to use if one is missing
+fallback = Example Corp. Example Monitor 27 0000001   # monitor to use if one is missing
 restore_focus = yes     # give the focus back to what had it
 launcher = uwsm-app --  # prefix used to start apps
 backend = auto          # auto (detect the compositor) or a backend name: hyprland
@@ -162,7 +162,7 @@ backend = auto          # auto (detect the compositor) or a backend name: hyprla
 [app chat]
 command = omarchy-launch-webapp https://web.whatsapp.com/
 class = ^chrome-web\.whatsapp\.com__-Default$   # regex on the window class
-monitor = Samsung Display Corp. 0x41AB          # monitor DESCRIPTION, not "DP-1"
+monitor = Example Corp. Laptop Panel          # monitor DESCRIPTION, not "DP-1"
 desktop = 1                                     # desktop 1-10 on that monitor
 mode = tile                                     # tile | float | fullscreen
 ```
@@ -204,15 +204,15 @@ by hand or in the configurator (field **URL** of the entry).
 ## Design decisions
 
 - **Monitors by description, not port.** `DP-1` changes when you move a cable;
-  "Dell Inc. DELL S3425DW 5L0QR44" does not. Part of the description is enough, in any
-  case (`monitor = DELL S3425DW`); an exact description always wins. If a name matches
-  several monitors (two identical Dells), `snapboot check` and the log say so and the
+  "Example Corp. Example Monitor 27 0000001" does not. Part of the description is enough, in any
+  case (`monitor = Example Monitor 27`); an exact description always wins. If a name matches
+  several monitors (two identical monitors), `snapboot check` and the log say so and the
   first one is used: write more of the description. If a monitor is missing, the app goes to the
   `fallback` monitor (or the first known one), keeps its desktop number, and the log says so.
 - **Desktop N + monitor, not workspace id.** Omarchy gives each monitor a block of ten
   workspaces (`id = block * 10 + slot`) and keeps the block per monitor description in
   `~/.local/state/omarchy/monitors/workspaces`. Snapboot reads that file, so
-  "desktop 2 of the Dell" is the right workspace on any Omarchy setup, including the
+  "desktop 2 of the external monitor" is the right workspace on any Omarchy setup, including the
   synchronized-desktops bindings. If the file is absent it derives the block from the
   monitor's active workspace.
 - **Geometry in percent of the usable area** (monitor minus the bar), computed from the
@@ -220,7 +220,7 @@ by hand or in the configurator (field **URL** of the entry).
   reproduced on a 3440x1440 one.
 - **Split inside a monitor.** Two tiled windows on an empty desktop split 50/50 (the first
   opened goes left). Any other proportion (60/40…) is done with two `float` entries and
-  `geometry`; see `examples/razer.conf`.
+  `geometry`; see `examples/two-monitors.conf`.
 - **Several windows of the same app** (three Chrome windows, two charts) are told apart by
   open order and, if the app sets its own titles, by a `title` regex. An entry with no
   `command` only adopts a matching window that another entry did not claim.
@@ -305,18 +305,19 @@ All are Lua dispatchers from the official Hyprland 0.57 docs and are sent with
 so the values are absolute whatever the default is. Their effect on a live session is
 still to be confirmed in the live test.
 
-## Example: Razer with two screens
+## Example: laptop with an external monitor
 
-[`examples/razer.conf`](examples/razer.conf) describes:
+[`examples/two-monitors.conf`](examples/two-monitors.conf) is a made-up setup (a laptop
+docked to an external monitor) that describes:
 
-| Desktop | Main (Dell 3440x1440) | Laptop (2560x1600 @1.25) |
+| Desktop | External monitor (3440x1440) | Laptop (2560x1600 @1.25) |
 |---|---|---|
-| 1 | OpenBot + Chrome, half and half | Gmail + WhatsApp |
-| 2 | TradegunCharts ES | TradegunCharts NQ |
-| 3 | Chrome Turnera beta + Chrome Turnera San Ramón | Chrome Turnera operations panel |
+| 1 | Terminal + browser, half and half | Mail + a web app |
+| 2 | Editor, project A | Editor, project B |
+| 3 | Docs + wiki | Dashboard |
 
-Entries marked `TODO` (the URLs of Turnera San Ramón and the panel) are disabled until
-filled in.
+Entries marked `TODO` (the URLs of the wiki and the dashboard) are disabled until filled in.
+It also shows `single`, `title`, `timeout`, a floating split and the `fallback` monitor.
 
 ## Versions
 

@@ -21,9 +21,9 @@ check "web app by URL: command rebuilt" has "$out" "command = omarchy-launch-web
 check "browser window: --new-window and a TODO for the URL" has "$out" "command = google-chrome-stable --new-window"
 check "command from the .desktop file" has "$out" "command = resources"
 check "command from the process, quoted" has "$out" 'command = /usr/bin/mpv --player-operation-mode=pseudo-gui /tmp/a\ b.mp4'
-check "second window of one process: no command, told apart by title" insect tradeguncharts-app-2 "$out" "title = ^TradegunCharts · NQ"
-check "…and it has no command" bash -c "! grep -q command <<<\"\$(awk '/^\[app tradeguncharts-app-2\]/{p=1;next} /^\[/{p=0} p' <<<\"$out\")\""
-check "first window of that app waits for its own title" insect tradeguncharts-app "$out" "title = ^TradegunCharts · ES"
+check "second window of one process: no command, told apart by title" insect chartapp-app-2 "$out" "title = ^ChartApp · NQ"
+check "…and it has no command" bash -c "! grep -q command <<<\"\$(awk '/^\[app chartapp-app-2\]/{p=1;next} /^\[/{p=0} p' <<<\"$out\")\""
+check "first window of that app waits for its own title" insect chartapp-app "$out" "title = ^ChartApp · ES"
 check "browser windows are never 'single'" bash -c '! grep -qF "single = yes" <<<"$(awk "/^\[app google-chrome\]/{p=1;next} /^\[/{p=0} p" <<<"$1")"' _ "$out"
 printf '%s\n' "$out" > "$T/conf/cap.conf"
 check "capture output is a valid config" env SNAPBOOT_CONFIG=$T/conf/cap.conf $S check
@@ -63,7 +63,7 @@ echo "== browser windows: URL of the active tab (synthetic session, no real data
 aurora
 CP=$XDG_CONFIG_HOME/google-chrome/Default; mkdir -p "$CP/Sessions"; echo '{"session":{"restore_on_startup":5}}' >"$CP/Preferences"
 snss() { python3 -I "$AQUI/tests/snss-make.py" "$CP/Sessions/Session_1" "$1"; }
-snss '{"windows":[{"tabs":[{"url":"https://example.com/a","title":"Otra"},{"url":"https://example.com/panel?x=1#top","title":"Turnera · Panel operativo"}],"active":1},{"tabs":[{"url":"https://example.com/inicio","title":"Turnera","back":[["https://example.com/old","Vieja"]]}]},{"tabs":[{"url":"https://example.com/cerrada","title":"Turnera"}],"closed":true}]}'
+snss '{"windows":[{"tabs":[{"url":"https://example.com/a","title":"Otra"},{"url":"https://example.com/panel?x=1#top","title":"Webapp · Panel operativo"}],"active":1},{"tabs":[{"url":"https://example.com/inicio","title":"Webapp","back":[["https://example.com/old","Vieja"]]}]},{"tabs":[{"url":"https://example.com/cerrada","title":"Webapp"}],"closed":true}]}'
 out=$($S capture --stdout)
 check "capture: browser window gets the URL of its active tab" insect google-chrome "$out" "url = https://example.com/panel?x=1#top"
 check "…the other window too (current page, not the history)" insect google-chrome-2 "$out" "url = https://example.com/inicio"
@@ -81,7 +81,7 @@ check "'Continue where you left off': check warns and still passes" bash -c "$S 
 check "…the dry run shows it as a warning" bash -c "$S apply --dry-run --json | jq -e '[.apps[]|select(.name==\"google-chrome\")][0] | .status==\"warning\" and (.messages|join(\" \")|test(\"twice\"))'"
 check "…capture writes the warning next to the entry" has "$($S capture --stdout)" "# WARNING: google-chrome reopens"
 echo '{"session":{"restore_on_startup":5}}' >"$CP/Preferences"
-snss '{"windows":[{"tabs":[{"url":"https://example.com/uno","title":"Turnera"}]},{"tabs":[{"url":"https://example.com/dos","title":"Turnera"}]}]}'
+snss '{"windows":[{"tabs":[{"url":"https://example.com/uno","title":"Webapp"}]},{"tabs":[{"url":"https://example.com/dos","title":"Webapp"}]}]}'
 out=$($S capture --stdout)
 check "same title, two different URLs: no url, a TODO instead" bash -c '! grep -q "^url" <<<"$1" && grep -q "TODO: add the URL" <<<"$1"' _ "$(sect google-chrome-2 "$out")"
 rm -rf "$XDG_CONFIG_HOME/google-chrome"
@@ -93,7 +93,7 @@ rm -f "$SNAPBOOT_CONFIG"
 echo "== apply --dry-run changes nothing"
 cp "$T/conf/cap.conf" "$SNAPBOOT_CONFIG"; : >"$MOCK_DIR/dispatch.log"; rm -rf "$T/state"
 dry=$($S apply --dry-run)
-check "prints a plan" has "$dry" "[openbot] already open: would reuse window 0xa8"
+check "prints a plan" has "$dry" "[demoapp] already open: would reuse window 0xa8"
 check "no dispatch was sent" test ! -s "$MOCK_DIR/dispatch.log"
 check "nothing was launched" test ! -s "$MOCK_DIR/launched.log"
 check "no log or state written" test ! -e "$T/state"
@@ -107,7 +107,7 @@ cat > "$SNAPBOOT_CONFIG" <<EOC
 startup_delay = 0
 timeout = 4
 launcher =
-fallback = $DELL
+fallback = $EXTMON
 
 [app fast]
 command = $AQUI/tests/mock-open fastapp Fast 0
@@ -185,7 +185,7 @@ check "…and moved to its place, fullscreen" has "$dl" 'action = "set", window 
 wa=$(sed -n 's/.*\[chrome-a\] ok: \(0x[0-9a-f]*\).*/\1/p' <<<"$lg"); wb=$(sed -n 's/.*\[chrome-b\] ok: \(0x[0-9a-f]*\).*/\1/p' <<<"$lg")
 check "same-class windows: each entry gets its own window, in order" test -n "$wa" -a -n "$wb" -a "$wa" != "$wb" -a "$wa" \< "$wb"
 check "…each one went to its own monitor's desktop" bash -c "grep -q 'workspace = \"11\", follow = false, window = \"address:$wa\"' <<<\"\$(cat $MOCK_DIR/dispatch.log)\" && grep -q 'workspace = \"21\", follow = false, window = \"address:$wb\"' $MOCK_DIR/dispatch.log"
-check "monitor not connected: falls back and says so in the log" has "$lg" '[gone] monitor "Some Unplugged Monitor" is not connected; using "Dell Inc. DELL S3425DW 5L0QR44"'
+check "monitor not connected: falls back and says so in the log" has "$lg" '[gone] monitor "Some Unplugged Monitor" is not connected; using "Example Corp. Example Monitor 27 0000001"'
 check "…the fallback keeps the desktop number (workspace 4)" has "$dl" '"4", follow = false'
 check "place = no: only started, never moved" test "$(grep -c '^selfapp$' "$MOCK_DIR/launched.log")" = 1 -a "$(grep -c "\[selfplaced\] ok" <<<"$lg")" = 0
 # selfapp opens by itself: make sure its window is there before judging the focus
@@ -197,31 +197,31 @@ check "second run while the first holds the lock is refused" bash -c "exec 9>$T/
 
 echo "== slow app that appears late"
 aurora
-printf '[settings]\nstartup_delay = 0\ntimeout = 10\nlauncher =\n[app late]\ncommand = %s/tests/mock-open lateapp Late 4\nclass = ^lateapp$\nmonitor = %s\ndesktop = 1\n' "$AQUI" "$DELL" >"$SNAPBOOT_CONFIG"
+printf '[settings]\nstartup_delay = 0\ntimeout = 10\nlauncher =\n[app late]\ncommand = %s/tests/mock-open lateapp Late 4\nclass = ^lateapp$\nmonitor = %s\ndesktop = 1\n' "$AQUI" "$EXTMON" >"$SNAPBOOT_CONFIG"
 $S apply >/dev/null 2>&1
 check "placed after 4 s" has "$(disp)" 'workspace = "1", follow = false'
 
-echo "== modes and workspaces (Razer: laptop in block 0, Dell in block 1)"
-razer
-check "Razer example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S check"
-export RZ; RZ=$(SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S apply --dry-run)
-check "OpenBot (already open) goes to desktop 1 of the Dell = workspace 11" has "$RZ" '[openbot] already open: would reuse window 0xb1'
-check "…Chrome too, next to it" bash -c "grep -A3 '^\[chrome-main\]' <<<\"\$1\" | grep -q 'workspace 11'" _ "$RZ"
-check "Gmail and WhatsApp: desktop 1 of the laptop = workspace 1" bash -c "grep -A3 '^\[gmail\]' <<<\"\$RZ\" | grep -q 'workspace 1)' && grep -A3 '^\[whatsapp\]' <<<\"\$RZ\" | grep -q 'workspace 1)'"
-check "TradegunCharts ES: desktop 2 of the Dell = 12" bash -c "grep -A3 '^\[charts-es\]' <<<\"\$RZ\" | grep -q 'workspace 12'"
-check "TradegunCharts NQ: desktop 2 of the laptop = 2 (places only)" bash -c "grep -A3 '^\[charts-nq\]' <<<\"\$RZ\" | grep -q 'workspace 2)'"
-check "Turnera beta: desktop 3 of the Dell = 13" bash -c "grep -A3 '^\[turnera-beta\]' <<<\"\$RZ\" | grep -q 'workspace 13'"
-check "entries waiting for a URL are skipped" bash -c "grep -q 'turnera-san-ramon\] disabled' <<<\"\$RZ\" && grep -q 'turnera-panel\] disabled' <<<\"\$RZ\""
-check "60/40 with floating windows on the Dell (3440x1440, bar 30)" bash -c "
-  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 0 0 60 100\n[app r]\ncommand = y\nclass = ^r\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 60 0 40 100\n' '$RAZ_DELL' '$RAZ_DELL' > $T/conf/s.conf
+echo "== modes and workspaces (laptop in block 0, external monitor in block 1)"
+laptop
+check "Laptop example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S check"
+export LP; LP=$(SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S apply --dry-run)
+check "Terminal (already open) goes to desktop 1 of the monitor = workspace 11" has "$LP" '[terminal] already open: would reuse window 0xb1'
+check "…Chrome too, next to it" bash -c "grep -A3 '^\[browser\]' <<<\"\$1\" | grep -q 'workspace 11'" _ "$LP"
+check "Mail and web app: desktop 1 of the laptop = workspace 1" bash -c "grep -A3 '^\[mail\]' <<<\"\$LP\" | grep -q 'workspace 1)' && grep -A3 '^\[web-app\]' <<<\"\$LP\" | grep -q 'workspace 1)'"
+check "Editor A: desktop 2 of the monitor = 12" bash -c "grep -A3 '^\[editor-a\]' <<<\"\$LP\" | grep -q 'workspace 12'"
+check "Editor B: desktop 2 of the laptop = 2 (places only)" bash -c "grep -A3 '^\[editor-b\]' <<<\"\$LP\" | grep -q 'workspace 2)'"
+check "Docs: desktop 3 of the monitor = 13" bash -c "grep -A3 '^\[docs\]' <<<\"\$LP\" | grep -q 'workspace 13'"
+check "entries waiting for a URL are skipped" bash -c "grep -q 'wiki\] disabled' <<<\"\$LP\" && grep -q 'dashboard\] disabled' <<<\"\$LP\""
+check "60/40 with floating windows on the monitor (3440x1440, bar 30)" bash -c "
+  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 0 0 60 100\n[app r]\ncommand = y\nclass = ^r\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 60 0 40 100\n' '$EXT_MON' '$EXT_MON' > $T/conf/s.conf
   o=\$(SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run)
   grep -q 'x = 2064, y = 1410' <<<\"\$o\" && grep -q 'x = 1376, y = 1410' <<<\"\$o\" && grep -q 'x = 4112, y = 30' <<<\"\$o\" && grep -q 'x = 2048, y = 30' <<<\"\$o\""
 check "laptop at scale 1.25: size in layout pixels" bash -c "
-  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 10 10 50 40\n' '$RAZ_LAP' > $T/conf/s.conf
+  printf '[app l]\ncommand = x\nclass = ^l\$\nmonitor = %s\ndesktop = 1\nmode = float\ngeometry = 10 10 50 40\n' '$LAP_PANEL' > $T/conf/s.conf
   SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 1024, y = 500' && SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 205, y = 235'"
-check "Dell unplugged: its apps go to the laptop with the same desktop number" bash -c "
+check "External monitor unplugged: its apps go to the laptop with the same desktop number" bash -c "
   jq '[.[]|select(.name==\"eDP-2\")]' $MOCK_DIR/monitors.json > $MOCK_DIR/m2 && mv $MOCK_DIR/m2 $MOCK_DIR/monitors.json
-  o=\$(SNAPBOOT_CONFIG=$AQUI/examples/razer.conf $S apply --dry-run); grep -A3 '^\[turnera-beta\]' <<<\"\$o\" | grep -q 'workspace 3)'"
+  o=\$(SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S apply --dry-run); grep -A3 '^\[docs\]' <<<\"\$o\" | grep -q 'workspace 3)'"
 
 echo "== import escritorios.conf"
 aurora
@@ -230,27 +230,27 @@ cat > "$T/conf/escritorios.conf" <<'EOC'
 3  | ^google-chrome$ | google-chrome-stable --new-window https://example.test/a
 13 | ^google-chrome$ | google-chrome-stable --new-window https://example.test/b
 21 | ^chrome-web\.whatsapp\.com__-Default$ | omarchy-launch-webapp https://web.whatsapp.com/
-1  | ^openbot$ | openbot
--  | ^TradegunCharts\.App$ | /home/u/.local/share/TradegunCharts/TradegunCharts.App
+1  | ^demoapp$ | demoapp
+-  | ^ChartApp\.App$ | /home/u/.local/share/ChartApp/ChartApp.App
 EOC
 imp=$($S import "$T/conf/escritorios.conf" --stdout)
 printf '%s\n' "$imp" > "$T/conf/imp.conf"
 check "5 entries" test "$(grep -c '^\[app ' <<<"$imp")" = 5
 check "workspace 13 → desktop 3 on the monitor of block 1" insect google-chrome-2 "$imp" "monitor = $LG1"
 check "…desktop 3" insect google-chrome-2 "$imp" "desktop = 3"
-check "workspace 3 → desktop 3 on the first monitor" insect google-chrome "$imp" "monitor = $DELL"
-check "'-' → place = no" insect tradeguncharts-app "$imp" "place = no"
+check "workspace 3 → desktop 3 on the first monitor" insect google-chrome "$imp" "monitor = $EXTMON"
+check "'-' → place = no" insect chartapp-app "$imp" "place = no"
 check "repeated chrome entries keep their order" test "$(grep -n 'example.test' <<<"$imp" | head -2 | tail -1 | grep -c '/b')" = 1
 check "imported file is valid" env SNAPBOOT_CONFIG=$T/conf/imp.conf $S check
 
 echo "== add / remove / list"
 cp "$T/conf/imp.conf" "$SNAPBOOT_CONFIG"
 $S add >/dev/null
-check "add: the focused window (OpenBot) is appended with its monitor" bash -c "grep -q '^\[app openbot-2\]' $SNAPBOOT_CONFIG"
+check "add: the focused window (DemoApp) is appended with its monitor" bash -c "grep -q '^\[app demoapp-2\]' $SNAPBOOT_CONFIG"
 $S add --previous >/dev/null 2>&1; check "add --previous works without error" true
-check "list shows the entries" bash -c "$S list | grep -q '^openbot-2 '"
-$S remove openbot-2 >/dev/null
-check "remove drops the entry" bash -c "! grep -q 'openbot-2' $SNAPBOOT_CONFIG"
+check "list shows the entries" bash -c "$S list | grep -q '^demoapp-2 '"
+$S remove demoapp-2 >/dev/null
+check "remove drops the entry" bash -c "! grep -q 'demoapp-2' $SNAPBOOT_CONFIG"
 check "…and nothing else" bash -c "grep -c '^\[app ' $SNAPBOOT_CONFIG | grep -qx 5"
 check "remove an unknown entry fails" bash -c "! $S remove nope 2>/dev/null"
 check "backups are kept (in the state dir)" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* | head -1)"
@@ -274,10 +274,10 @@ $S uninstall >/dev/null; check "…and uninstall empties it again" test ! -s "$S
 
 echo "== monitor names: part of the description, any case"
 aurora
-printf '[settings]\nstartup_delay = 0\nlauncher =\n[app part]\nclass = ^calc$\nmonitor = dell s3425dw\ndesktop = 2\nsingle = yes\n[app exact]\nclass = ^mpv$\nmonitor = %s\ndesktop = 1\n[app many]\nclass = ^resources$\nmonitor = LG HDR 4K\ndesktop = 1\n[app none]\nclass = ^openbot$\nmonitor = Nothing Like This\ndesktop = 1\n' "$LG2" >"$T/conf/part.conf"
+printf '[settings]\nstartup_delay = 0\nlauncher =\n[app part]\nclass = ^calc$\nmonitor = example monitor 27\ndesktop = 2\nsingle = yes\n[app exact]\nclass = ^mpv$\nmonitor = %s\ndesktop = 1\n[app many]\nclass = ^resources$\nmonitor = LG HDR 4K\ndesktop = 1\n[app none]\nclass = ^demoapp$\nmonitor = Nothing Like This\ndesktop = 1\n' "$LG2" >"$T/conf/part.conf"
 export SNAPBOOT_CONFIG=$T/conf/part.conf
 pd=$($S apply --dry-run 2>&1)
-check "partial, lower-case name finds the Dell (workspace 2 of block 0)" has "$pd" 'workspace = "2", follow = false, window = "address:0xa9"'
+check "partial, lower-case name finds the monitor (workspace 2 of block 0)" has "$pd" 'workspace = "2", follow = false, window = "address:0xa9"'
 check "…without the 'not connected' message" hasnt "$(sect part "$pd")" "not connected"
 check "an exact description still wins" has "$pd" "-> monitor DP-2 (desktop 1 = workspace 21)"
 check "a partial name that matches 3 monitors is reported in the plan" has "$pd" 'monitor "LG HDR 4K" matches 3 monitors (DP-1, DP-2, DP-3); the first one is used'
@@ -287,7 +287,7 @@ ck=$($S check 2>&1); rc=$?
 check "check reports the ambiguous name" has "$ck" 'monitor "LG HDR 4K" matches 3 monitors'
 check "…and fails" test "$rc" != 0
 check "check does not complain about a name that matches nothing" hasnt "$ck" "Nothing Like This"
-printf '[app ok]\nclass = ^calc$\nmonitor = DELL S3425DW\ndesktop = 1\n' >"$T/conf/ok.conf"
+printf '[app ok]\nclass = ^calc$\nmonitor = Example Monitor 27\ndesktop = 1\n' >"$T/conf/ok.conf"
 check "check passes for a unique partial name" env SNAPBOOT_CONFIG=$T/conf/ok.conf $S check
 cp "$T/conf/ok.conf" "$T/conf/amb.conf"
 $S apply >/dev/null 2>&1; : >"$T/conf/none"
@@ -394,7 +394,7 @@ EOP
 chmod +x "$T/picker" "$T/notify" "$BIN/omarchy-launch-editor"
 export SNAPBOOT_PICKER=$T/picker SNAPBOOT_NOTIFY=$T/notify PICK_QUEUE=$T/queue PICK_LOG=$T/pick.log NOTIFY_LOG=$T/notify.log EDIT_LOG=$T/edit.log
 gui() { printf '%s\n' "$@" >"$PICK_QUEUE"; : >"$NOTIFY_LOG"; PATH=$BIN:$PATH $S menu --gui; }
-printf '[settings]\nstartup_delay = 0\nlauncher =\n[app one]\ncommand = true\nclass = ^one$\nmonitor = %s\ndesktop = 1\n[app two]\nclass = ^two$\nmonitor = %s\ndesktop = 2\n' "$DELL" "$DELL" >"$SNAPBOOT_CONFIG"
+printf '[settings]\nstartup_delay = 0\nlauncher =\n[app one]\ncommand = true\nclass = ^one$\nmonitor = %s\ndesktop = 1\n[app two]\nclass = ^two$\nmonitor = %s\ndesktop = 2\n' "$EXTMON" "$EXTMON" >"$SNAPBOOT_CONFIG"
 cp "$SNAPBOOT_CONFIG" "$T/gui.orig"
 gui "Capture current screen" "No"
 check "capture asks first; No leaves the config alone" cmp -s "$SNAPBOOT_CONFIG" "$T/gui.orig"
@@ -412,7 +412,7 @@ gui "Remove app" "two"
 check "remove app picks a name and removes it" bash -c "! grep -q '^\[app two\]' $SNAPBOOT_CONFIG && grep -q '^\[app one\]' $SNAPBOOT_CONFIG"
 check "…and notifies" grep -q 'Removed' "$NOTIFY_LOG"
 gui "Add active window"
-check "add active window appends it" grep -q '^\[app openbot\]' "$SNAPBOOT_CONFIG"
+check "add active window appends it" grep -q '^\[app demoapp\]' "$SNAPBOOT_CONFIG"
 gui "Remove app" "nope-not-there"
 check "an error is notified, the menu does not crash" grep -q '^Failed:' "$NOTIFY_LOG"
 printf '[settings]\nstartup_delay = 0\nlauncher =\n' >"$SNAPBOOT_CONFIG"
@@ -514,7 +514,7 @@ $S capture >/dev/null; cp "$SNAPBOOT_CONFIG" "$T/m.first"
 $S capture --merge >/dev/null
 check "merge with nothing changed leaves the file identical" cmp -s "$SNAPBOOT_CONFIG" "$T/m.first"
 sed -i 's/^\[app calc\]/# my note\n[app calc]/' "$SNAPBOOT_CONFIG"
-printf '\n# not open now\n[app ghost]\ncommand = ghost\nclass = ^ghost$\nmonitor = %s\ndesktop = 4\n' "$DELL" >>"$SNAPBOOT_CONFIG"
+printf '\n# not open now\n[app ghost]\ncommand = ghost\nclass = ^ghost$\nmonitor = %s\ndesktop = 4\n' "$EXTMON" >>"$SNAPBOOT_CONFIG"
 sed -i 's/^desktop = 3$/desktop = 9/' "$SNAPBOOT_CONFIG"
 jq 'map(if .address=="0xa9" then .at=[1700,1800] else . end) + [{"address":"0xff","class":"newapp","initialClass":"newapp","title":"New","at":[2572,1482],"size":[800,600],"floating":true,"fullscreen":0,"fullscreenClient":0,"workspace":{"id":2,"name":"2"},"monitor":0,"pid":5001,"mapped":true,"hidden":false,"focusHistoryID":0}]' "$MOCK_DIR/clients.json" >"$MOCK_DIR/c2" && mv "$MOCK_DIR/c2" "$MOCK_DIR/clients.json"
 out=$($S capture --merge)
@@ -527,8 +527,8 @@ check "merge: no entry is duplicated" test "$(grep -c '^\[app calc\]' "$SNAPBOOT
 check "merge: the result is a valid config" $S check
 check "merge keeps a backup" test -n "$(ls "$SNAPBOOT_STATE_DIR"/backups/*.bak-* | head -1)"
 check "merge into a missing file is a normal capture" bash -c "rm -f $T/conf/new.conf; $S capture --merge --output $T/conf/new.conf >/dev/null && grep -q '^\[app ' $T/conf/new.conf"
-razer
-printf '[settings]\nstartup_delay = 0\n[app off]\nenabled = no\nclass = ^x$\nmonitor = M\ndesktop = 1\n[app nomon]\nclass = ^openbot$\nmonitor = Nothing\ndesktop = 1\n[app bad]\ncommand = y\n' >"$SNAPBOOT_CONFIG"
+laptop
+printf '[settings]\nstartup_delay = 0\n[app off]\nenabled = no\nclass = ^x$\nmonitor = M\ndesktop = 1\n[app nomon]\nclass = ^Alacritty$\nmonitor = Nothing\ndesktop = 1\n[app bad]\ncommand = y\n' >"$SNAPBOOT_CONFIG"
 j=$($S apply --dry-run --json 2>/dev/null)
 check "dry run json: valid, one object per app" test "$(jq '.apps|length' <<<"$j")" = 3
 check "dry run json: disabled / warning / error" test "$(jq -r '[.apps[].status]|join(",")' <<<"$j")" = "disabled,warning,error"

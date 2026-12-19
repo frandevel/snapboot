@@ -264,7 +264,7 @@ validate_conf() {
 # ------------------------------------------------------ monitors & places ---
 mon_by_id()  { jq -c --argjson i "$2" 'map(select(.id==$i))|first // empty' <<<"$1"; }
 # A monitor is named by its description. An exact description (or port name) wins;
-# otherwise part of the description matches, ignoring case ("DELL S3425DW"). Several
+# otherwise part of the description matches, ignoring case ("Example Monitor 27"). Several
 # monitors can match a partial name: the first is used and mon_candidates lists them all.
 mon_candidates() {  # monitors_json want → one name per line (the matches)
   jq -r --arg d "$2" 'if $d == "" then empty else
@@ -580,7 +580,7 @@ launcher = uwsm-app --
 #              (browser windows, charts) are told apart by the order they are opened in,
 #              or by their title when the app sets it itself.
 #   monitor  = monitor description as in "hyprctl monitors" (survives changing the port).
-#              Part of it is enough, any case: "DELL S3425DW". If it matches more than one
+#              Part of it is enough, any case: "Example Monitor 27". If it matches more than one
 #              monitor, "snapboot check" and the log say so and the first one is used.
 #   desktop  = Omarchy desktop 1-10 on that monitor (Super + number).
 #   mode     = tile (default), float or fullscreen.
@@ -593,7 +593,7 @@ launcher = uwsm-app --
 # [app notes]
 # command  = obsidian
 # class    = ^obsidian$
-# monitor  = DELL S3425DW
+# monitor  = Example Monitor 27
 # desktop  = 1
 # mode     = tile
 #
@@ -601,7 +601,7 @@ launcher = uwsm-app --
 # [app editor]
 # command  = code
 # class    = ^Code$
-# monitor  = DELL S3425DW
+# monitor  = Example Monitor 27
 # desktop  = 2
 # mode     = float
 # geometry = 0 0 60 100
@@ -610,7 +610,7 @@ launcher = uwsm-app --
 # [app chat]
 # command  = signal-desktop
 # class    = ^signal$
-# monitor  = DELL S3425DW
+# monitor  = Example Monitor 27
 # desktop  = 2
 # mode     = float
 # geometry = 60 0 40 100

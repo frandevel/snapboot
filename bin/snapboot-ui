@@ -367,7 +367,7 @@ class Config:
 
 # ------------------------------------------------------------------ monitors ---
 def mon_label(desc):
-    """'Dell Inc. DELL S3425DW 5L0QR44' -> 'DELL S3425DW' (vendor and serial out)."""
+    """'Example Corp. Example Monitor 27 0000001' -> 'Example Monitor 27' (vendor and serial out)."""
     w = desc.split()
     for i in range(min(3, len(w))):
         if re.fullmatch(r"(Inc\.?|Corp\.?|Co\.?|Ltd\.?|GmbH)", w[i]):
