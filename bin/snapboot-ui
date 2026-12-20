@@ -119,6 +119,10 @@ ES = {
     "Capture / Try / Apply": "Capturar / Probar / Aplicar",
     "Show this help": "Mostrar esta ayuda",
     "Close the detail or the trial": "Cerrar el detalle o el ensayo",
+    "Show / hide the side panel": "Mostrar / ocultar el panel lateral",
+    "fold panel": "plegar panel",
+    "Hide the side panel": "Ocultar el panel lateral",
+    "Show the side panel: settings, session and bar, monitors": "Mostrar el panel lateral: ajustes, sesión y barra, monitores",
     "Not connected": "No conectado",
     "%d app(s) point to a monitor that is not connected.": "%d app(s) apuntan a un monitor que no está conectado.",
     "new-app": "nueva-app",
@@ -669,6 +673,8 @@ headerbar windowtitle, headerbar label { color: %(text)s; }
 .snap-toolbar { padding: 8px 14px; border-bottom: 1px solid %(line)s; }
 .snap-left { background: %(bg)s; border-right: 1px solid %(line)s; }
 .snap-right { background: %(bg)s; border-left: 1px solid %(line)s; }
+.snap-strip { padding: 8px 3px; }
+button.snap-fold { padding: 0 5px; font-size: 13pt; }
 .snap-card { background: %(panel)s; border: 1px solid %(line)s; border-radius: 10px; padding: 14px 18px; }
 .snap-section { color: %(muted)s; font-size: 9pt; letter-spacing: 2px; }
 .snap-muted { color: %(muted)s; }
@@ -680,7 +686,7 @@ button:hover { border-color: %(accent)s; }
 button:focus-visible { outline: 2px solid %(accent)s; }
 button.snap-primary { background: %(accent)s; color: %(bg)s; border-color: %(accent)s; }
 button.snap-primary .snap-kbd { background: #9a9ee6; color: %(bg)s; border-color: #9a9ee6; }
-button.snap-seg { border-radius: 4px; padding: 3px 7px; min-width: 14px; }
+button.snap-seg { border-radius: 4px; padding: 3px 6px; min-width: 14px; }
 button.snap-seg:checked { background: %(accent)s; color: %(bg)s; border-color: %(accent)s; }
 .snap-kbd { background: %(bg)s; border: 1px solid %(line)s; border-radius: 4px; padding: 0 6px; font-size: 9pt; color: %(muted)s; }
 entry, spinbutton, dropdown > button { background: %(panel)s; color: %(text)s; border: 1px solid %(line)s; border-radius: 6px; box-shadow: none; min-height: 28px; }
@@ -760,6 +766,122 @@ if HAVE_GTK:
         b.connect("clicked", lambda *_: handler())
         return b
 
+    class WrapBox(Gtk.Widget):
+        """A row of controls that goes on to the next line when it does not fit, instead of
+        being cut: each control keeps its natural width (a wrapping text gets the whole line).
+        A control with hexpand takes the rest of its line (the status text, pushed right)."""
+
+        FILL_MIN = 300
+
+        def __init__(self, hspace=10, vspace=6):
+            super().__init__()
+            self.hs, self.vs = hspace, vspace
+
+        def append(self, w):
+            w.set_parent(self)
+
+        def remove(self, w):
+            w.unparent()
+
+        def do_dispose(self):
+            for c in list(iter_children(self)):
+                c.unparent()
+            Gtk.Widget.do_dispose(self)
+
+        def do_get_request_mode(self):
+            return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+        def lines(self, width):
+            out, cur, x = [], [], 0
+            for c in iter_children(self):
+                if not c.get_visible():
+                    continue
+                mn, nat, _, _ = c.measure(Gtk.Orientation.HORIZONTAL, -1)
+                if c.get_hexpand():
+                    nat = min(nat, self.FILL_MIN)   # it stays on the line with this much room
+                w = max(mn, min(nat, width))
+                if cur and x + self.hs + w > width:
+                    out.append(cur)
+                    cur, x = [], 0
+                x += (self.hs if cur else 0) + w
+                cur.append((c, w))
+            if cur:
+                out.append(cur)
+            return out
+
+        def line_height(self, line):
+            return max(c.measure(Gtk.Orientation.VERTICAL, w)[1] for c, w in line)
+
+        def do_measure(self, orientation, for_size):
+            kids = [c for c in iter_children(self) if c.get_visible()]
+            if not kids:
+                return 0, 0, -1, -1
+            if orientation == Gtk.Orientation.HORIZONTAL:
+                sizes = [c.measure(Gtk.Orientation.HORIZONTAL, -1) for c in kids]
+                return max(s[0] for s in sizes), sum(s[1] for s in sizes) + self.hs * (len(kids) - 1), -1, -1
+            width = for_size if for_size >= 0 else max(c.measure(Gtk.Orientation.HORIZONTAL, -1)[0] for c in kids)
+            ls = self.lines(width)
+            h = sum(self.line_height(l) for l in ls) + self.vs * (len(ls) - 1)
+            return h, h, -1, -1
+
+        def do_size_allocate(self, width, height, baseline):
+            y = 0
+            end = self.get_halign() == Gtk.Align.END
+            for line in self.lines(width):
+                lh = self.line_height(line)
+                used = sum(w for _, w in line) + self.hs * (len(line) - 1)
+                x = max(0, width - used) if end else 0
+                for c, w in line:
+                    if c.get_hexpand():
+                        w = max(w, width - x)
+                    r = Gdk.Rectangle()
+                    r.x, r.y, r.width, r.height = x, y, w, lh
+                    c.size_allocate(r, -1)
+                    x += w + self.hs
+                y += lh + self.vs
+
+    def flow_box(hspace=10, vspace=6):
+        return WrapBox(hspace, vspace)
+
+    def flow_add(f, w):
+        f.append(w)
+
+    def fit_label(l):
+        """Long text wraps, even inside a long word such as a path, so it never widens its panel."""
+        l.set_wrap(True)
+        l.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        return l
+
+    def cut_label(l, chars=0):
+        """One line that ends in «…» when it does not fit; the whole text goes in the tooltip."""
+        l.set_ellipsize(Pango.EllipsizeMode.END)
+        if chars:
+            l.set_max_width_chars(chars)
+        return l
+
+    def set_cut_text(l, text):
+        l.set_label(text)
+        l.set_tooltip_text(text or None)
+
+    def cut_dropdown():
+        """A drop-down whose button shows a long choice with «…» (the list shows it whole), so a
+        long monitor name does not widen the panel."""
+        def setup(_f, item):
+            item.set_child(cut_label(Gtk.Label(xalign=0)))
+
+        def bind(_f, item):
+            set_cut_text(item.get_child(), item.get_item().get_string())
+        f = Gtk.SignalListItemFactory()
+        f.connect("setup", setup)
+        f.connect("bind", bind)
+        dd = Gtk.DropDown()
+        dd.set_factory(f)
+        full = Gtk.SignalListItemFactory()
+        full.connect("setup", lambda _f, item: item.set_child(Gtk.Label(xalign=0)))
+        full.connect("bind", lambda _f, item: item.get_child().set_label(item.get_item().get_string()))
+        dd.set_list_factory(full)
+        return dd
+
     # ------------------------------------------------------------- canvas ---
     class Canvas(Gtk.DrawingArea):
         """Monitors at their real position; the selected desktop of each one with its apps."""
@@ -771,8 +893,8 @@ if HAVE_GTK:
             self.win = win
             self.set_hexpand(True)
             self.set_vexpand(True)
-            self.set_content_width(520)
-            self.set_content_height(360)
+            self.set_content_width(200)
+            self.set_content_height(240)
             self.set_draw_func(self.draw)
             self.hits = []           # (x, y, w, h, kind, data)
             self.view = {}           # monitor key -> desktop shown
@@ -879,8 +1001,9 @@ if HAVE_GTK:
             for m, r in lay:
                 self.draw_monitor(cr, m, r, sel)
             self.draw_drag(cr)
+            cw = min(380, W - 2 * self.PAD)    # a narrow canvas: the caption ends in «…», it does not run out
             self.text(cr, T("scale 1 : %s · real size of each monitor", ("%.1f" % (1 / self.scale)).rstrip("0").rstrip(".")),
-                      W - 380 - self.PAD, H - 22, 8, "dim", w=380, align="right")
+                      W - cw - self.PAD, H - 22, 8, "dim", w=cw, align="right")
             orphans = self.win.orphans()
             if orphans:
                 self.text(cr, "⚠ " + T("%d app(s) point to a monitor that is not connected.", len(orphans)), self.PAD, H - 22, 8, "amber")
@@ -1328,8 +1451,10 @@ if HAVE_GTK:
             root.add_css_class("snap-root")
             self.pages = Gtk.Stack()
             self.pages.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-            self.pages.add_named(root, "main")
-            self.pages.add_named(self.build_welcome(), "welcome")
+            # Rows that wrap (toolbar, key hints) grow taller when the window is narrow: the page
+            # then scrolls up and down instead of asking for more height than the screen has.
+            self.pages.add_named(self.page_scroll(root), "main")
+            self.pages.add_named(self.page_scroll(self.build_welcome()), "welcome")
             self.pages.set_visible_child_name("welcome" if self.first_run else "main")
             self.toasts.set_child(self.pages)
             self.set_child(self.toasts)
@@ -1339,7 +1464,9 @@ if HAVE_GTK:
             nm = Gtk.Label(label="Snapboot")
             nm.add_css_class("snap-name")
             tb.append(nm)
-            self.path_lbl = Gtk.Label(label=self.path.replace(os.path.expanduser("~"), "~"))
+            self.path_lbl = Gtk.Label()
+            self.path_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+            set_cut_text(self.path_lbl, self.path.replace(os.path.expanduser("~"), "~"))
             self.path_lbl.add_css_class("snap-muted")
             tb.append(self.path_lbl)
             self.dirty_lbl = Gtk.Label(label="")
@@ -1347,24 +1474,27 @@ if HAVE_GTK:
             tb.append(self.dirty_lbl)
             hb.set_title_widget(tb)
             self.set_titlebar(hb)
-            # toolbar
+            # toolbar: the buttons go on to a second line before anything is cut
             bar = Gtk.Box(spacing=10)
             bar.add_css_class("snap-toolbar")
-            bar.append(key_button("↓ " + T("Capture what is on screen"), "c", lambda: self.perform("capture")))
-            bar.append(key_button("▷ " + T("Try"), "p", lambda: self.perform("try")))
-            bar.append(key_button("⚡ " + T("Apply"), "a", lambda: self.perform("apply")))
-            bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-            bar.append(key_button(T("Save"), "Ctrl S", lambda: self.perform("save"), primary=True))
-            bar.append(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL))
-            bar.append(key_button(T("Export…"), "e", lambda: self.perform("export")))
-            bar.append(key_button(T("Import…"), "i", lambda: self.perform("import")))
-            sp = Gtk.Box(hexpand=True)
-            bar.append(sp)
-            self.status_lbl = Gtk.Label(label="")
-            self.status_lbl.set_ellipsize(Pango.EllipsizeMode.START)
-            self.status_lbl.set_max_width_chars(60)
+            self.toolbar = bar
+            flow = flow_box()
+            flow.set_hexpand(True)
+            flow.set_valign(Gtk.Align.CENTER)
+            for b in (key_button("↓ " + T("Capture what is on screen"), "c", lambda: self.perform("capture")),
+                      key_button("▷ " + T("Try"), "p", lambda: self.perform("try")),
+                      key_button("⚡ " + T("Apply"), "a", lambda: self.perform("apply")),
+                      key_button(T("Save"), "Ctrl S", lambda: self.perform("save"), primary=True),
+                      key_button(T("Export…"), "e", lambda: self.perform("export")),
+                      key_button(T("Import…"), "i", lambda: self.perform("import"))):
+                flow_add(flow, b)
+            self.toolbar_flow = flow
+            self.status_lbl = Gtk.Label(label="", xalign=1)
+            self.status_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            self.status_lbl.set_hexpand(True)
             self.status_lbl.add_css_class("snap-muted")
-            bar.append(self.status_lbl)
+            flow_add(flow, self.status_lbl)       # on the right; on a line of its own if it does not fit
+            bar.append(flow)
             root.append(bar)
             # three columns
             cols = Gtk.Box()
@@ -1374,17 +1504,25 @@ if HAVE_GTK:
             cols.append(self.build_center())
             cols.append(self.build_right())
             # key hints
-            self.hints = Gtk.Box(spacing=18)
+            self.hints = flow_box(18, 2)
             self.hints.add_css_class("snap-hints")
             root.append(self.hints)
             self.update_hints()
 
+        def page_scroll(self, child):
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(True)
+            sc.set_child(child)
+            return sc
+
         def build_left(self):
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             box.add_css_class("snap-left")
-            box.set_size_request(310, -1)
+            self.left_box = box
+            box.set_size_request(260, -1)
             box.set_hexpand(False)
-            head = Gtk.Box()
+            head = Gtk.Box(spacing=8)
             head.set_margin_start(16)
             head.set_margin_end(16)
             head.set_margin_top(14)
@@ -1400,6 +1538,7 @@ if HAVE_GTK:
             self.listbox.connect("row-selected", self.on_row_selected)
             sc = Gtk.ScrolledWindow(vexpand=True)
             sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(True)   # wider when the window has room
             sc.set_child(self.listbox)
             box.append(sc)
             add = Gtk.Button()
@@ -1420,7 +1559,7 @@ if HAVE_GTK:
             keys.set_margin_bottom(10)
             for label, chips in ((T("Move up / down in the order"), ["Alt ↑", "Alt ↓"]), (T("Enable / disable"), [T("Space")]), (T("Open the detail"), ["Enter"])):
                 r = Gtk.Box(spacing=6)
-                l = Gtk.Label(label=label, xalign=0, hexpand=True)
+                l = fit_label(Gtk.Label(label=label, xalign=0, hexpand=True))
                 l.add_css_class("snap-muted")
                 r.append(l)
                 for c in chips:
@@ -1443,68 +1582,136 @@ if HAVE_GTK:
         def build_drawer(self):
             d = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             d.add_css_class("snap-drawer")
-            head = Gtk.Box(spacing=14)
+            head = flow_box(14, 4)
             head.set_margin_start(20)
             head.set_margin_end(20)
             head.set_margin_top(12)
+            title = Gtk.Box(spacing=14)
             t1 = Gtk.Label(label=T("TRIAL"))
             t1.add_css_class("snap-section")
             t1.add_css_class("snap-name")
-            head.append(t1)
+            title.append(t1)
             sub = Gtk.Label(label="snapboot apply --dry-run · " + T("nothing is opened or moved"))
             sub.add_css_class("snap-muted")
             sub.set_ellipsize(Pango.EllipsizeMode.END)
-            sub.set_hexpand(False)
-            head.append(sub)
-            self.trial_summary = Gtk.Box(spacing=14, hexpand=True, halign=Gtk.Align.END)
-            head.append(self.trial_summary)
+            sub.set_tooltip_text(sub.get_label())
+            sub.set_hexpand(True)
+            sub.set_xalign(0)
+            title.append(sub)
+            flow_add(head, title)
+            self.trial_summary = flow_box(14, 2)
+            flow_add(head, self.trial_summary)
             d.append(head)
             self.trial_list = Gtk.ListBox()
             self.trial_list.set_selection_mode(Gtk.SelectionMode.NONE)
             self.trial_list.set_focusable(False)
             sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             sc.set_min_content_height(200)
             sc.set_max_content_height(260)
             sc.set_child(self.trial_list)
+            # the columns of the steps line up, and shrink together with «…» when space is short
+            self.trial_cols = [Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL) for _ in range(3)]
             sc.set_margin_top(8)
             d.append(sc)
-            foot = Gtk.Box(spacing=10)
+            foot = flow_box(10, 6)
             foot.set_margin_start(20)
             foot.set_margin_end(20)
             foot.set_margin_top(8)
             foot.set_margin_bottom(10)
-            hint = Gtk.Label(label=T("The numbers on the cards show the start order."), xalign=0, hexpand=True)
+            hint = fit_label(Gtk.Label(label=T("The numbers on the cards show the start order."), xalign=0, hexpand=True))
             hint.add_css_class("snap-muted")
             hint.add_css_class("snap-small")
-            foot.append(hint)
-            foot.append(key_button(T("Close trial"), "Esc", lambda: self.perform("close")))
-            foot.append(key_button(T("Apply now"), "a", lambda: self.perform("apply"), primary=True))
+            flow_add(foot, hint)
+            flow_add(foot, key_button(T("Close trial"), "Esc", lambda: self.perform("close")))
+            flow_add(foot, key_button(T("Apply now"), "a", lambda: self.perform("apply"), primary=True))
             d.append(foot)
             return d
 
+        # The right panel folds into a thin strip with its button (F9); its content is never wider
+        # than RIGHT_W: long text wraps or ends in «…», and a scroll bar appears if it is too tall.
+        RIGHT_W = 350
+
         def build_right(self):
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            box = Gtk.Box()
             box.add_css_class("snap-right")
-            box.set_size_request(370, -1)
             box.set_hexpand(False)
+            self.right_box = box
+            strip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            strip.add_css_class("snap-strip")
+            self.panel_btn = Gtk.Button()
+            self.panel_btn.set_focusable(False)
+            self.panel_btn.add_css_class("snap-fold")
+            self.panel_btn.connect("clicked", lambda *_: self.perform("panel"))
+            strip.append(self.panel_btn)
+            box.append(strip)
+            self.right_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_LEFT, transition_duration=150)
             self.stack = Gtk.Stack()
             self.stack.add_named(self.build_settings(), "settings")
             self.stack.add_named(self.build_detail(), "detail")
             self.stack.set_vexpand(True)
-            box.append(self.stack)
+            self.stack.set_size_request(self.RIGHT_W, -1)
+            self.right_rev.set_child(self.stack)
+            box.append(self.right_rev)
+            self.show_right(self.read_ui_state().get("right_panel", True), save=False)
             return box
 
-        def field_row(self, label, widget, key=None):
-            r = Gtk.Box(spacing=10)
+        def right_open(self):
+            return self.right_rev.get_reveal_child()
+
+        def show_right(self, on, save=True):
+            if self.right_rev.get_reveal_child() != on:
+                self.right_rev.set_transition_duration(150 if save else 0)
+                self.right_rev.set_reveal_child(on)
+            self.panel_btn.set_label("›" if on else "‹")
+            self.panel_btn.set_tooltip_text(T("Hide the side panel") + " (F9)" if on else T("Show the side panel: settings, session and bar, monitors") + " (F9)")
+            if save:
+                self.write_ui_state({"right_panel": on})
+
+        # ---- what the window remembers between runs (STATE_DIR/ui.json) ----
+        def read_ui_state(self):
+            try:
+                with open(os.path.join(state_dir(), "ui.json"), encoding="utf-8") as f:
+                    st = json.load(f)
+                return st if isinstance(st, dict) else {}
+            except (OSError, ValueError):
+                return {}
+
+        def write_ui_state(self, change):
+            st = self.read_ui_state()
+            st.update(change)
+            try:
+                os.makedirs(state_dir(), exist_ok=True)
+                with open(os.path.join(state_dir(), "ui.json"), "w", encoding="utf-8") as f:
+                    json.dump(st, f)
+            except OSError:
+                pass
+
+        def field_row(self, label, widget, key=None, stacked=False):
+            """Label and field side by side; stacked=True puts the label on top, for wide controls."""
+            r = Gtk.Box(spacing=10 if not stacked else 4, orientation=Gtk.Orientation.VERTICAL if stacked else Gtk.Orientation.HORIZONTAL)
             r.set_margin_bottom(8)
-            l = Gtk.Label(label=label, xalign=0)
-            l.set_size_request(120, -1)
-            l.set_wrap(True)
+            l = fit_label(Gtk.Label(label=label, xalign=0))
+            if not stacked:
+                l.set_size_request(110, -1)
             l.add_css_class("snap-muted")
             r.append(l)
             widget.set_hexpand(True)
             r.append(widget)
             return r
+
+        def side_scroll(self, box):
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            sc.set_propagate_natural_width(False)
+            sc.set_child(box)
+            return sc
+
+        def check(self, label):
+            """A checkbox whose text wraps instead of widening the panel."""
+            cb = Gtk.CheckButton()
+            cb.set_child(fit_label(Gtk.Label(label=label, xalign=0)))
+            return cb
 
         def entry(self, placeholder="", handler=None):
             e = Gtk.Entry()
@@ -1524,14 +1731,14 @@ if HAVE_GTK:
             s["startup_delay"] = self.entry("3", lambda v: self.set_setting("startup_delay", v))
             s["timeout"] = self.entry("30", lambda v: self.set_setting("timeout", v))
             s["launcher"] = self.entry("uwsm-app --", lambda v: self.set_setting("launcher", v))
-            s["fallback"] = Gtk.DropDown()
+            s["fallback"] = cut_dropdown()
             s["fallback"].connect("notify::selected", self.on_fallback)
             for key, label in (("startup_delay", T("Start delay")), ("timeout", T("Wait per app")), ("fallback", T("Fallback monitor")), ("launcher", T("Launcher"))):
                 box.append(self.field_row(label, s[key]))
-            s["restore_focus"] = Gtk.CheckButton(label=T("Give the focus back after placing"))
+            s["restore_focus"] = self.check(T("Give the focus back after placing"))
             s["restore_focus"].connect("toggled", lambda w: (not self.loading) and self.set_setting("restore_focus", "" if w.get_active() else "no"))
             box.append(s["restore_focus"])
-            note = Gtk.Label(label=T("Automatic fallback: if a monitor is missing, its apps go to the one with the first Omarchy desktops."), xalign=0, wrap=True)
+            note = fit_label(Gtk.Label(label=T("Automatic fallback: if a monitor is missing, its apps go to the one with the first Omarchy desktops."), xalign=0))
             note.add_css_class("snap-muted")
             note.add_css_class("snap-small")
             note.set_margin_top(12)
@@ -1551,13 +1758,14 @@ if HAVE_GTK:
             tip = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, vexpand=True, valign=Gtk.Align.END)
             for txt in (T("Move an app: drag it to another monitor or desktop number, or select it and use ← → for the monitor and 1…0 for the desktop."),
                         T("Floating: drag the edges, or Shift + arrows to resize by 5 %, Ctrl + arrows to move.")):
-                l = Gtk.Label(label=txt, xalign=0, wrap=True)
+                l = fit_label(Gtk.Label(label=txt, xalign=0))
                 l.add_css_class("snap-muted")
                 l.add_css_class("snap-small")
                 tip.append(l)
             tip.set_margin_bottom(14)
+            tip.set_margin_top(18)
             box.append(tip)
-            return box
+            return self.side_scroll(box)
 
         # ---- login start and bar icon (same switches on the welcome page) ----
         def build_system_box(self):
@@ -1565,9 +1773,9 @@ if HAVE_GTK:
             for kind, title in (("autostart", T("Start at login")), ("bar", T("Icon in the bar"))):
                 r = Gtk.Box(spacing=10)
                 lab = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
-                t1 = Gtk.Label(label=title, xalign=0)
+                t1 = fit_label(Gtk.Label(label=title, xalign=0))
                 lab.append(t1)
-                note = Gtk.Label(label=T("Checking…"), xalign=0, wrap=True)
+                note = fit_label(Gtk.Label(label=T("Checking…"), xalign=0))
                 note.add_css_class("snap-muted")
                 note.add_css_class("snap-small")
                 lab.append(note)
@@ -1733,13 +1941,13 @@ if HAVE_GTK:
             d["url"] = self.entry(T("browser: page to open"), lambda v: self.set_field("url", v))
             d["class"] = self.entry("^app$", lambda v: self.set_field("class", v))
             d["title"] = self.entry(T("optional"), lambda v: self.set_field("title", v))
-            d["monitor"] = Gtk.DropDown()
+            d["monitor"] = cut_dropdown()
             d["monitor"].connect("notify::selected", self.on_monitor_dd)
             for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
                 box.append(self.field_row(label, d[key]))
                 if key == "class":
                     # the class of an app picked from the list may be a guess (web apps, no StartupWMClass)
-                    d["classnote"] = Gtk.Label(label=T("The class is a guess: if the window is not placed, open the app and use Capture to get the real one."), xalign=0, wrap=True)
+                    d["classnote"] = fit_label(Gtk.Label(label=T("The class is a guess: if the window is not placed, open the app and use Capture to get the real one."), xalign=0))
                     d["classnote"].add_css_class("snap-warn")
                     d["classnote"].add_css_class("snap-small")
                     d["classnote"].set_margin_bottom(6)
@@ -1754,33 +1962,38 @@ if HAVE_GTK:
                 b.connect("toggled", self.on_desk_toggle, (i + 1))
                 dbox.append(b)
                 d["desks"].append(b)
-            box.append(self.field_row(T("Desktop"), dbox))
-            mbox = Gtk.Box(spacing=2)
+            box.append(self.field_row(T("Desktop"), dbox, stacked=True))
+            mbox = flow_box(2, 2)
             d["modes"] = {}
             for mode in ("tile", "float", "fullscreen"):
                 b = Gtk.ToggleButton(label=T(mode))
                 b.add_css_class("snap-seg")
                 b.set_focusable(False)
                 b.connect("toggled", self.on_mode_toggle, mode)
-                mbox.append(b)
+                flow_add(mbox, b)
                 d["modes"][mode] = b
-            box.append(self.field_row(T("Mode"), mbox))
-            grid = Gtk.Grid(column_spacing=8, row_spacing=6)
+            box.append(self.field_row(T("Mode"), mbox, stacked=True))
+            # two columns, each name above its field: it fits the panel at any width
+            grid = Gtk.Grid(column_spacing=8, row_spacing=2, column_homogeneous=True)
             d["geo"] = []
             for i, lab in enumerate(("x", "y", T("width"), T("height"))):
                 sb = Gtk.SpinButton.new_with_range(0, 100, 1)
                 sb.set_digits(1)
-                sb.set_width_chars(5)
+                sb.set_width_chars(4)
+                sb.set_hexpand(True)
                 sb.connect("value-changed", self.on_geo)
-                grid.attach(Gtk.Label(label=lab, xalign=1), (i % 2) * 2, i // 2, 1, 1)
-                grid.attach(sb, (i % 2) * 2 + 1, i // 2, 1, 1)
+                gl = Gtk.Label(label=lab, xalign=0)
+                gl.add_css_class("snap-small")
+                gl.add_css_class("snap-muted")
+                grid.attach(gl, i % 2, (i // 2) * 2, 1, 1)
+                grid.attach(sb, i % 2, (i // 2) * 2 + 1, 1, 1)
                 d["geo"].append(sb)
-            box.append(self.field_row(T("Position and size"), grid))
+            box.append(self.field_row(T("Position and size"), grid, stacked=True))
             d["timeout"] = self.entry("30 " + T("(general)"), lambda v: self.set_field("timeout", v))
             box.append(self.field_row(T("Max wait"), d["timeout"]))
             for key, label, code in (("enabled", T("Enabled"), "enabled"), ("single", T("Reuse if already open"), "single"), ("place", T("Place the window"), "place")):
-                r = Gtk.Box()
-                cb = Gtk.CheckButton(label=label)
+                r = Gtk.Box(spacing=8)
+                cb = self.check(label)
                 cb.set_hexpand(True)
                 cb.connect("toggled", self.on_check, key)
                 r.append(cb)
@@ -1794,20 +2007,21 @@ if HAVE_GTK:
             pl.set_margin_top(14)
             pl.set_margin_bottom(8)
             box.append(pl)
-            d["preview"] = Gtk.Label(label="", xalign=0, selectable=False)
+            d["preview"] = fit_label(Gtk.Label(label="", xalign=0, selectable=False))
             d["preview"].add_css_class("snap-code")
             box.append(d["preview"])
-            foot = Gtk.Box(spacing=8, vexpand=True, valign=Gtk.Align.END)
+            foot = flow_box(8, 6)
+            foot.set_vexpand(True)
+            foot.set_valign(Gtk.Align.END)
+            foot.set_margin_top(12)
             foot.set_margin_bottom(12)
-            foot.append(key_button(T("Duplicate"), "", lambda: self.perform("duplicate")))
-            foot.append(key_button(T("Remove"), "Del", lambda: self.perform("remove")))
-            foot.append(key_button(T("Close"), "Esc", lambda: self.perform("close")))
+            for b in (key_button(T("Duplicate"), "", lambda: self.perform("duplicate")),
+                      key_button(T("Remove"), "Del", lambda: self.perform("remove")),
+                      key_button(T("Close"), "Esc", lambda: self.perform("close"))):
+                flow_add(foot, b)
             box.append(foot)
             self.d = d
-            sc = Gtk.ScrolledWindow()
-            sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-            sc.set_child(box)
-            return sc
+            return self.side_scroll(box)
 
         # ---- list ----
         def row_texts(self, a):
@@ -1845,7 +2059,7 @@ if HAVE_GTK:
             box.append(idx)
             v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
             top = Gtk.Box(spacing=8)
-            name = Gtk.Label(xalign=0)
+            name = cut_label(Gtk.Label(xalign=0), 20)
             name.add_css_class("snap-name")
             top.append(name)
             pill = Gtk.Label()
@@ -1855,7 +2069,7 @@ if HAVE_GTK:
             sub.add_css_class("snap-muted")
             sub.add_css_class("snap-small")
             sub.set_ellipsize(Pango.EllipsizeMode.END)
-            sub.set_max_width_chars(34)
+            sub.set_max_width_chars(28)
             v.append(sub)
             box.append(v)
             sw = Gtk.Switch(valign=Gtk.Align.CENTER)
@@ -1873,8 +2087,8 @@ if HAVE_GTK:
             if i is None:
                 i = self.cfg.apps.index(a)
             n, s = self.row_texts(a)
-            name.set_label(n)
-            sub.set_label(s)
+            set_cut_text(name, n)
+            set_cut_text(sub, s)
             idx.set_label(str(i + 1))
             on = a.get("enabled", "yes").lower() != "no"
             if sw.get_active() != on:
@@ -1943,7 +2157,7 @@ if HAVE_GTK:
             enabled = len([a for a in self.cfg.apps if a.get("enabled", "yes").lower() != "no"])
             n = len(self.mons)
             comp = ("● Hyprland · " + (T("%d monitors connected", n) if n != 1 else T("%d monitor connected", n))) if self.mons else "○ " + T("No compositor connected")
-            self.status_lbl.set_label("%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
+            set_cut_text(self.status_lbl, "%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
 
         def refresh_title(self):
             n = 1 if self.dirty() else 0
@@ -1960,7 +2174,7 @@ if HAVE_GTK:
             enabled = len([x for x in self.cfg.apps if x.get("enabled", "yes").lower() != "no"])
             n = len(self.mons)
             comp = ("● Hyprland · " + (T("%d monitors connected", n) if n != 1 else T("%d monitor connected", n))) if self.mons else "○ " + T("No compositor connected")
-            self.status_lbl.set_label("%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
+            set_cut_text(self.status_lbl, "%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
 
         # ---- settings panel ----
         def fill_settings(self):
@@ -1988,11 +2202,12 @@ if HAVE_GTK:
                 card.add_css_class("snap-code")
                 card.add_css_class("snap-text")
                 v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True)
-                a = Gtk.Label(label=mon_label(m["description"]), xalign=0)
+                a = cut_label(Gtk.Label(xalign=0))
+                set_cut_text(a, mon_label(m["description"]))
                 a.add_css_class("snap-name")
                 v.append(a)
                 lw, lh = logical_size(m)
-                b = Gtk.Label(label="%dx%d · %s · %s" % (m["width"], m["height"], aspect_label(lw, lh), m["name"]), xalign=0)
+                b = fit_label(Gtk.Label(label="%dx%d · %s · %s" % (m["width"], m["height"], aspect_label(lw, lh), m["name"]), xalign=0))
                 b.add_css_class("snap-muted")
                 b.add_css_class("snap-small")
                 v.append(b)
@@ -2019,6 +2234,7 @@ if HAVE_GTK:
                 return
             self.fill_detail()
             self.stack.set_visible_child_name("detail")
+            self.show_right(True)            # the detail lives in the side panel: never open it folded
             self.update_hints()
             if edit_name:
                 self.d["name"].grab_focus()
@@ -2803,7 +3019,7 @@ if HAVE_GTK:
             if self.busy:
                 return
             self.busy = True
-            self.status_lbl.set_label(label)
+            set_cut_text(self.status_lbl, label)
 
             def work():
                 res = run_cli(args, env)
@@ -2856,7 +3072,7 @@ if HAVE_GTK:
                     continue
                 l = Gtk.Label(label=("✓ " if key == "ready" else "▲ " if key == "warnings" else "") + txt)
                 l.add_css_class(css)
-                self.trial_summary.append(l)
+                flow_add(self.trial_summary, l)
             while True:
                 c = self.trial_list.get_first_child()
                 if c is None:
@@ -2911,6 +3127,13 @@ if HAVE_GTK:
                     l.set_size_request(wd, -1)
                 l.set_ellipsize(Pango.EllipsizeMode.END)
                 l.set_max_width_chars(wd // 8 if wd > 0 else 60)
+                l.set_tooltip_text(txt or None)
+                if wd > 24:
+                    l.set_size_request(-1, -1)
+                    l.set_width_chars(min(4, len(txt)))
+                    self.trial_cols[1 if wd == 150 else 2].add_widget(l)
+                elif wd < 0:
+                    l.set_hexpand(True)
                 if cls:
                     l.add_css_class(cls)
                 g.append(l)
@@ -2992,7 +3215,7 @@ if HAVE_GTK:
                 (T("Space"), T("Enable / disable")), ("Enter", T("Open the detail")), ("n", T("Add an app")),
                 ("Del", T("Remove the app")), ("c  p  a", T("Capture / Try / Apply")), ("Ctrl S", T("Save")),
                 ("e  i", T("Export / Import a file to share")),
-                ("Tab", T("panel")), ("Esc", T("Close the detail or the trial")), ("?", T("Show this help")),
+                ("Tab", T("panel")), ("F9", T("Show / hide the side panel")), ("Esc", T("Close the detail or the trial")), ("?", T("Show this help")),
             ]
             w = max(len(k) for k, _ in rows)
             body = "\n".join("%s  %s" % (k.ljust(w), v) for k, v in rows)
@@ -3032,17 +3255,14 @@ if HAVE_GTK:
             if self.drawer.get_reveal_child():
                 items = [("Esc", T("close the trial")), ("a", T("apply")), ("↑↓", T("walk the steps")), ("Enter", T("go to the app"))]
             else:
-                items = [("↑↓", T("app")), ("↔", T("monitor")), ("1…0", T("Desktop").lower()), ("t f F", T("mode")), ("Enter", T("detail")), ("Tab", T("panel")), ("?", T("all keys"))]
+                items = [("↑↓", T("app")), ("↔", T("monitor")), ("1…0", T("Desktop").lower()), ("t f F", T("mode")), ("Enter", T("detail")), ("Tab", T("panel")), ("F9", T("fold panel")), ("?", T("all keys"))]
             for k, v in items:
                 b = Gtk.Box(spacing=6)
                 b.append(kbd_chip(k))
                 l = Gtk.Label(label=v)
                 l.add_css_class("snap-muted")
                 b.append(l)
-                self.hints.append(b)
-            sp = Gtk.Label(label="snapboot ui", hexpand=True, xalign=1)
-            sp.add_css_class("snap-dim")
-            self.hints.append(sp)
+                flow_add(self.hints, b)
 
         # ---- keyboard ----
         def perform(self, name):
@@ -3064,6 +3284,8 @@ if HAVE_GTK:
                 self.do_import()
             elif name == "duplicate":
                 self.duplicate()
+            elif name == "panel":
+                self.show_right(not self.right_open())
             elif name == "close":
                 if self.drawer.get_reveal_child():
                     self.close_trial()
@@ -3081,6 +3303,9 @@ if HAVE_GTK:
             shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
             if ctl and name in ("s", "S"):
                 self.save()
+                return True
+            if name == "F9":
+                self.perform("panel")
                 return True
             focus = self.get_focus()
             if isinstance(focus, Gtk.Editable):
@@ -3154,6 +3379,7 @@ if HAVE_GTK:
             elif name in ("question", "slash") or (name == "question"):
                 self.show_help()
             elif name == "Tab" or name == "ISO_Left_Tab":
+                self.show_right(True)
                 if self.stack.get_visible_child_name() == "detail":
                     self.d["name"].grab_focus()
                 else:
@@ -3216,6 +3442,9 @@ if HAVE_GTK:
                     json.dump({"page": self.pages.get_visible_child_name(), "status": self.sys,
                                "switches": {k: [w.get_active() for w, _ in v] for k, v in self.sys_widgets.items()},
                                "sensitive": {k: [w.get_sensitive() for w, _ in v] for k, v in self.sys_widgets.items()}}, f)
+            elif op == "layoutdump":  # where the controls are, against the window, as JSON lines
+                with open(args[0], "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(self.layout_info()) + "\n")
             elif op == "click":       # click NAME: a click on the app's card on the canvas
                 cv = self.canvas
                 card = next(h for h in cv.hits if h[4] == "app" and h[5].name == args[0])
@@ -3316,6 +3545,25 @@ if HAVE_GTK:
             cv.on_drag_begin(None, x0, y0)
             cv.on_drag_update(None, dx, dy)
             cv.on_drag_end(None, dx, dy)
+
+        def layout_info(self):
+            """Window size, its minimum width and the box of each control that must stay in sight."""
+            def box(w):
+                if w is None or not w.get_mapped():
+                    return None
+                ok, r = w.compute_bounds(self)
+                if not ok:
+                    return None
+                return [round(r.get_x()), round(r.get_y()), round(r.get_width()), round(r.get_height())]
+            ws = {"switch_" + k: next((sw for sw, _ in v if sw.is_ancestor(self.right_box)), None) for k, v in self.sys_widgets.items()}
+            ws.update({"setting_" + k: w for k, w in self.s_widgets.items()})
+            ws.update({"toolbar": self.toolbar, "hints": self.hints, "left": self.left_box, "canvas": self.canvas, "right": self.right_box,
+                       "fold": self.panel_btn, "status": self.status_lbl, "mon_box": self.mon_box})
+            for i, b in enumerate(iter_children(self.toolbar_flow)):
+                ws["toolbar%d" % i] = b
+            return {"width": self.get_width(), "height": self.get_height(),
+                    "min_width": self.get_child().measure(Gtk.Orientation.HORIZONTAL, -1)[0],
+                    "panel": self.right_open(), "boxes": {k: box(w) for k, w in ws.items()}}
 
         def answer_dialog(self, resp):
             # Adw.AlertDialog is not a toplevel window: the open one is kept in remove_dlg.

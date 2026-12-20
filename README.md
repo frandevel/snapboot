@@ -146,8 +146,8 @@ asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for c
 Everything works from the keyboard: arrows select an app (↑↓) and its monitor (←→), `1`…`0`
 the desktop, `t`/`f`/`F` tile, float, fullscreen, Shift+arrows resize a floating app by 5 %,
 Ctrl+arrows move it, Alt+↑↓ change the start order, Space enables/disables, Enter opens the
-detail, `n` adds an app, Del removes it, `c` `p` `a` capture / try / apply, Ctrl+S saves, `?`
-lists all keys.
+detail, `n` adds an app, Del removes it, `c` `p` `a` capture / try / apply, Ctrl+S saves, `F9`
+folds or unfolds the side panel, `?` lists all keys.
 
 ## Configuration
 

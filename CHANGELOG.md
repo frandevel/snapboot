@@ -6,6 +6,10 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- Configurator: the right panel no longer gets cut off in narrow windows or tiles. It folds and unfolds with the button in its header or `F9` (the choice is remembered), and the toolbar, key hints and both panels wrap or shorten long text with a tooltip instead of hiding controls; when space is short the canvas shrinks.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

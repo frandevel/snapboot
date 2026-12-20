@@ -739,6 +739,23 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: OK merges into the editor, saving writes it with a backup" bash -c "sed -n 1p $T/gu.jsonl | jq -e '(.names|length)==8 and .dialog==null' && grep -q '^# Imported from gshare.conf' $SNAPBOOT_CONFIG && grep -q '^\[app terminal\]' $SNAPBOOT_CONFIG && test -n \"\$(ls $SNAPBOOT_STATE_DIR/backups/*.bak-* | head -1)\""
   check "GUI: the import ran nothing" bash -c "test ! -e $T/RAN -a ! -s $MOCK_DIR/dispatch.log -a ! -s $MOCK_DIR/launched.log"
   check "GUI: the export/import run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  # Fran's bug: on a narrow tile the right panel was cut and the session and bar switches could
+  # not be seen. At ~900 px everything must fit; the panel folds with F9 and stays folded.
+  desk
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/lay.jsonl" "$SNAPBOOT_STATE_DIR/ui.json"
+  SNAPBOOT_UI_SIZE=900x700 SNAPBOOT_UI_AUTORUN="wait 900;layoutdump $T/lay.jsonl;key Return;wait 300;layoutdump $T/lay.jsonl;key Escape;key p;wait 2500;layoutdump $T/lay.jsonl;key Escape;key F9;wait 400;layoutdump $T/lay.jsonl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  SNAPBOOT_UI_SIZE=900x700 SNAPBOOT_UI_AUTORUN="wait 900;layoutdump $T/lay.jsonl;key Return;wait 400;layoutdump $T/lay.jsonl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >>"$T/ui.out" 2>&1
+  check "GUI at 900 px: the window asks for no more width than it has" bash -c "test \$(wc -l <$T/lay.jsonl) = 6 && jq -se 'all(.[]; .min_width <= .width and .width < 900)' $T/lay.jsonl"
+  check "GUI at 900 px: the session and bar switches are whole and in sight" bash -c "sed -n 1p $T/lay.jsonl | jq -e '.width as \$W | .height as \$H | .boxes as \$b | [\$b.switch_autostart, \$b.switch_bar] | all(. != null and .[0] >= \$b.right[0] and .[0] + .[2] <= \$W and .[1] >= 0 and .[1] + .[3] <= \$H)'"
+  check "GUI at 900 px: buttons, status, settings and the fold button never stick out" bash -c "jq -se 'all(.[]; .width as \$W | [.boxes[] | select(. != null)] | all(.[0] >= 0 and .[0] + .[2] <= \$W))' $T/lay.jsonl"
+  check "GUI at 900 px: the detail and the trial keep the panel whole too" bash -c "sed -n '2,3p' $T/lay.jsonl | jq -se 'all(.[]; .panel and .boxes.fold != null and .boxes.right[0] + .boxes.right[2] <= .width)'"
+  check "GUI: F9 folds the side panel and the canvas takes the room" bash -c "jq -se '(.[3].panel|not) and .[3].boxes.switch_bar == null and .[3].boxes.fold != null and .[3].boxes.canvas[2] > .[0].boxes.canvas[2] + 250' $T/lay.jsonl"
+  check "GUI: the panel stays folded next time; opening the detail unfolds it" bash -c "jq -se '(.[4].panel|not) and .[5].panel' $T/lay.jsonl && jq -e '.right_panel == true' $SNAPBOOT_STATE_DIR/ui.json"
+  check "GUI: F9 is in the keys help and the key hints" bash -c "grep -qF '(\"F9\", T(\"Show / hide the side panel\"))' $AQUI/bin/snapboot-ui && grep -qF '(\"F9\", T(\"fold panel\"))' $AQUI/bin/snapboot-ui"
+  check "GUI: the narrow-window run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  rm -f "$SNAPBOOT_STATE_DIR/ui.json"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
