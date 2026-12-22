@@ -6,6 +6,8 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-22
+
 ### Fixed
 
 - The configurator no longer stays on “Exporting…” if a command prints a non-UTF-8 diagnostic after writing the file. Unexpected worker errors now release the busy state and report failure so you can retry.
@@ -55,6 +57,7 @@ the «Versions» section of the README.
 - Opening an app's detail no longer leaves the cursor in the «Name» field (only when adding a new app).
 - When it finishes, the focus always returns to the right window, even if the last app is slow to open.
 
-[Unreleased]: https://github.com/frandevel/snapboot/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/frandevel/snapboot/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/frandevel/snapboot/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/frandevel/snapboot/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/frandevel/snapboot/releases/tag/v0.1.0
