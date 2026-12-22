@@ -12,6 +12,17 @@ the «Versions» section of the README.
 
 - The configurator shows the Snapboot version next to its title.
 
+### Changed
+
+- Installing and enabling the Omarchy plugin includes Snapboot, its visual
+  configurator, icons and Hyprland backend. The plugin runs its own version
+  even with an older one on PATH. Login startup is opt-in and supports plugin
+  paths containing spaces. Existing layouts and login entries stay in place.
+
+- The Omarchy catalog, plugin details and bar tooltip now say **Snapboot**.
+  The widget shares the app's source tree and version. Both plugin IDs still
+  work, and the catalog button hides when the local button is on the bar.
+
 ### Fixed
 
 - Clicking an app in the list or on the map now opens its details even when it is already selected or a settings field has focus. Browser URLs use the full panel width. Use **‹ Settings** to go back.

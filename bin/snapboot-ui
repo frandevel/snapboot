@@ -154,6 +154,7 @@ ES = {
     "Line in %s": "Línea en %s",
     "Adds one line to %s": "Añade una línea a %s",
     "No supported window manager.": "No hay un gestor de ventanas compatible.",
+    "Managed by Omarchy plugins.": "Lo gestiona Omarchy desde los plugins.",
     "Omarchy bar": "barra de Omarchy",
     "Shown in the %s; it opens the menu.": "Está en la %s; abre el menú.",
     "Adds an icon to the %s.": "Añade un icono a la %s.",
@@ -1882,6 +1883,8 @@ if HAVE_GTK:
                     ok = bool(d.get("file"))
                     f = (d.get("file") or "").replace(home, "~")
                     note = (T("Line in %s", f) if on else T("Adds one line to %s", f)) if ok else T("No supported window manager.")
+                elif d.get("kind") == "catalog":
+                    ok, note = False, T("Managed by Omarchy plugins.")
                 else:
                     ok = bool(d.get("kind"))
                     where = {"shell": T("Omarchy bar"), "waybar": "Waybar"}.get(d.get("kind"), "")
@@ -3727,7 +3730,10 @@ def main(argv):
         print("snapboot-ui: visual configurator for Snapboot (GTK 4 + libadwaita). Usually started with: snapboot ui")
         return 0
     if not HAVE_GTK:
-        sys.stderr.write("snapboot-ui needs python-gobject, python-cairo, gtk4 and libadwaita.\n")
+        message = "snapboot-ui needs python-gobject, python-cairo, gtk4 and libadwaita."
+        sys.stderr.write(message + "\n")
+        if shutil.which("notify-send"):
+            subprocess.run(["notify-send", "Snapboot", message], check=False)
         return 1
     GLib.set_prgname("snapboot-ui")
     return SnapApp().run([argv[0]])

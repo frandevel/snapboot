@@ -525,6 +525,7 @@ check "ui --or-menu without the configurator opens the menu" bash -c "test $rc =
 unset SNAPBOOT_PICKER SNAPBOOT_NOTIFY
 
 echo "== bar icon"
+check "catalog and bundled widget match the app" "$AQUI/tools/bar-dist.py" check
 # Omarchy 4.x shell plugin: fake omarchy-shell and plugin commands record what they get.
 BAR=$T/barbin; mkdir -p "$BAR"; export BAR_LOG=$T/bar.log; : >"$BAR_LOG"
 printf '#!/usr/bin/env bash\necho "shell $*" >>"$BAR_LOG"\n' >"$BAR/omarchy-shell"
@@ -535,7 +536,8 @@ chmod +x "$BAR"/*
 PD=$XDG_CONFIG_HOME/omarchy/plugins/snapboot.menu
 out=$(PATH=$BAR:$PATH $S install --bar)
 check "shell: plugin copied" test -f "$PD/manifest.json" -a -f "$PD/BarWidget.qml"
-check "shell: the widget runs snapboot menu --gui by full path" grep -q "$S\")* menu --gui\|menu --gui" "$PD/BarWidget.qml"
+check "shell: full executable path" grep -Fq "shellQuote(\"$S\")" "$PD/BarWidget.qml"
+check "shell: opens the graphical menu" grep -Fq " menu --gui" "$PD/BarWidget.qml"
 check "shell: no placeholder left" bash -c "! grep -q @SNAPBOOT@ $PD/BarWidget.qml"
 check "shell: plugins rescanned and enabled" bash -c "grep -q 'rescanPlugins' $BAR_LOG && grep -qx 'enable snapboot.menu' $BAR_LOG"
 check "shell: manifest passes JSON check" jq -e '.id=="snapboot.menu" and .schemaVersion==1' "$PD/manifest.json"

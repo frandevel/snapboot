@@ -19,6 +19,16 @@ to the compositor is isolated in a [backend](#backends) (see [Future](#future-ot
 
 ## Quick start
 
+On standard Omarchy 4.6.1, install and enable **Snapboot** in the plugin
+catalog. Click its bar icon and choose **Open the configurator**. The plugin
+includes the app, icons, configurator and Hyprland backend. It does not need
+a separate Snapboot install, a PATH change, extra downloads or sudo.
+**Start at login** is optional. Existing layouts and login settings are kept.
+Before removing the plugin, turn off login startup if you enabled it through
+the plugin. See the [plugin guide](snapboot-bar/README.md) for requirements.
+
+### Standalone command line alternative
+
 ```bash
 ./install.sh                 # copies bin/snapboot and backends/ to ~/.local
 snapboot capture             # arrange your screen as you like, then save it
@@ -78,7 +88,15 @@ config; a backup is kept), dry run (only a short summary is notified, the detail
 log), apply now, add the active window, remove an app, edit the configuration, view the log.
 Results arrive as `notify-send` notifications.
 
-`snapboot install --bar` puts an icon in the bar; a click opens that menu.
+On Omarchy 4.6.1, search for **Snapboot** in the plugin catalog to add the
+[bar widget](snapboot-bar/README.md). Its menu runs the app from the plugin
+directory, even if an older Snapboot is on your `PATH`. Omarchy manages this
+icon. The bundled configurator shows the bar switch as read-only.
+
+Alternatively, `snapboot install --bar` adds a local icon for this installation.
+Choose one method. Existing users can keep the local icon. If both entries are
+on the bar, the 0.3.0 catalog widget hides its button until the local entry is
+removed. `snapboot uninstall --bar` leaves the catalog plugin alone.
 
 - **Omarchy 4.x (its own shell, no Waybar):** installs the plugin `snapboot.menu` in
   `~/.config/omarchy/plugins/` and enables it with `omarchy-plugin-enable`. If the shell is
@@ -98,7 +116,7 @@ o.bind("SUPER + ALT + S", "Snapboot", "snapboot menu --gui")
 
 ## Without a terminal
 
-Nothing needs a terminal after installing the package:
+For the standalone Arch package:
 
 1. Open «Snapboot» from the application launcher. The first time, with no `snapboot.conf`, it
    offers **Capture what is on screen** or **Start empty**.
@@ -372,13 +390,46 @@ listed under «Unreleased».
 The version lives in `VERSION` at the top of `bin/snapboot`. The tests check that it is
 exactly equal to `pkgver` in `packaging/arch/PKGBUILD`.
 
+### Preparing the Omarchy widget
+
+Edit the widget in [snapboot-bar/](snapboot-bar/). Omarchy expects a manifest
+at the repository root, so [frandevel/snapboot-bar](https://github.com/frandevel/snapboot-bar)
+is a distribution copy. Keep its ID `io.github.frandevel.snapboot-bar`.
+The generated files in `omarchy-plugin/` retain `snapboot.menu`, its entry point
+and the absolute executable path used by local installs.
+
+From the project root, run `tools/bar-dist.py sync` after changing the widget
+or the app version. Review and commit the generated files with the source.
+Use `tools/bar-dist.py check` to detect drift without writing. To stage a clean
+copy with Python 3, put the catalog artwork in `snapboot-bar/preview.png` and run
+
+```bash
+dist=$(tools/bar-dist.py build) && tools/bar-dist.py verify "$dist"
+```
+
+The tool prints a new temporary directory. Distribute that directory, not
+`snapboot-bar/` alone. It includes the manifest, widget, documentation, license,
+artwork, executable copies of `bin/snapboot` and `bin/snapboot-ui`, the backend
+and the application icons. Verification checks the file list, content and
+executable permissions. Preserve the executable bits in Git. The tool never
+updates a checkout or publishes. To test before the artwork is ready, add `--without-preview` to
+both commands. Do not distribute that test copy.
+
 ## Tests
 
 ```bash
 bash tests/run.sh
+python3 tests/bar-dist.py
+python3 tests/bar-widget.py  # optional, requires PySide6 (Qt Quick)
 ```
 
-It also checks the configurator's file model and, if `xvfb-run` and GTK 4 are available, starts the
+For a local Git clone using Omarchy's own add, validation and menu scripts,
+point `OMARCHY_TEST_ROOT` at a trusted Omarchy checkout and run
+`SNAPBOOT_TEST_GTK=1 xvfb-run -a python3 tests/bar-widget.py`. This opens the
+bundled configurator on a private display with a temporary home. The shell
+IPC, plugin enable action and Hyprland are simulated.
+
+The main suite also checks the configurator's file model and, if `xvfb-run` and GTK 4 are available, starts the
 window headless and drives it with keys. The pointer regression test uses libXtst
 on a private Xvfb display (`bash tests/ui-detail.sh`). `tests/ui-run.sh "wait 800;shot out.png;quit"` runs it
 with generic demo data and saves a screenshot.

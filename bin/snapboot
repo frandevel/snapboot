@@ -17,6 +17,11 @@ UI_CLASS=io.github.frandevel.snapboot   # the configurator's window (application
 APP_DIRS=${SNAPBOOT_APP_DIRS:-$HOME/.local/share/applications:/usr/share/applications:/usr/local/share/applications}
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 SELF_DIR=$(dirname "$SELF")
+# Only the packaged catalog layout has the plugin manifest beside bin/.
+BUNDLED=0
+if [[ -f $SELF_DIR/../manifest.json ]] && grep -qF '"io.github.frandevel.snapboot-bar"' "$SELF_DIR/../manifest.json"; then
+  BUNDLED=1
+fi
 
 # ---------------------------------------------------------------- messages ---
 # Screen texts: English is the key, Spanish the translation. Logs stay in English.
@@ -61,6 +66,7 @@ declare -A ES=(
   ["Cannot resolve the monitor of workspace %s"]="No se puede saber el monitor del escritorio %s"
   ["No supported bar found (needs the Omarchy shell or Waybar)."]="No hay una barra compatible (hace falta el shell de Omarchy o Waybar)."
   ["Nothing to uninstall: no supported bar found.\n"]="Nada que desinstalar: no hay una barra compatible.\n"
+  ["Manage this icon in Omarchy plugins."]="Gestiona este icono en los plugins de Omarchy."
   ["Bar icon installed in %s\n"]="Icono de barra instalado en %s\n"
   ["Bar icon enabled.\n"]="Icono de barra activado.\n"
   ["Could not enable it from here: run  omarchy-plugin-enable %s\n"]="No se ha podido activar desde aquí: ejecuta  omarchy-plugin-enable %s\n"
@@ -158,6 +164,7 @@ say() { printf '%s\n' "$*"; log "$*"; }
 # calls the wm_* functions (see docs/porting.md).
 # Which one: "backend = auto|NAME" in [settings] (or SNAPBOOT_BACKEND), auto = detect.
 backend_dirs() {
+  if (( BUNDLED )); then echo "$SELF_DIR/../backends"; return; fi
   [[ -n ${SNAPBOOT_LIB:-} ]] && echo "$SNAPBOOT_LIB"
   echo "$SELF_DIR/../backends"; echo "$SELF_DIR/../share/snapboot/backends"
   echo "${XDG_DATA_HOME:-$HOME/.local/share}/snapboot/backends"
@@ -1308,7 +1315,10 @@ cmd_apply() {
 }
 
 # ------------------------------------------------------- install / uninstall ---
-snapboot_bin() { local bin=$SELF; command -v snapboot >/dev/null 2>&1 && bin=$(command -v snapboot); echo "$bin"; }
+snapboot_bin() {
+  if (( BUNDLED )); then printf '%s\n' "$SELF"
+  else command -v snapboot || printf '%s\n' "$SELF"; fi
+}
 cmd_install() {
   [[ ${1:-} == --bar ]] && { bar_install; return; }
   [[ $# -eq 0 ]] || die "Unknown command: %s" "$1"
@@ -1344,6 +1354,7 @@ bar_kind() {
 }
 bar_shell_dir() { echo "$XCONF/omarchy/plugins/$BAR_ID"; }
 bar_install() {
+  (( BUNDLED )) && die "Manage this icon in Omarchy plugins."
   local kind; kind=$(bar_kind)
   case $kind in
     shell) bar_shell_install ;;
@@ -1352,6 +1363,7 @@ bar_install() {
   esac
 }
 bar_uninstall() {
+  (( BUNDLED )) && die "Manage this icon in Omarchy plugins."
   case $(bar_kind) in
     shell) bar_shell_uninstall ;;
     waybar) bar_waybar_uninstall ;;
@@ -1439,7 +1451,8 @@ cmd_status() {
     enabled=$(conf_json 2>/dev/null | jq '[.apps[]|select((.enabled // "yes"|ascii_downcase) != "no")]|length' 2>/dev/null) || enabled=0
   fi
   if backend_load nodetect >/dev/null 2>&1; then afile=$(wm_autostart_file); wm_autostart_installed && auto=true; fi
-  kind=$(bar_kind); bar_installed && bar=true
+  if (( BUNDLED )); then kind=catalog; bar=true
+  else kind=$(bar_kind); bar_installed && bar=true; fi
   uipath=$(cmd_ui_path) || true; ui=false; [[ -n $uipath ]] && ui=true
   if [[ $json == 1 ]]; then
     jq -n --arg v "$VERSION" --arg c "$CONF" --argjson e "$exists" --argjson a "${apps:-0}" --argjson n "${enabled:-0}" \
@@ -1555,6 +1568,10 @@ cmd_menu() {
 # The visual configurator is a separate program (needs Python, GTK 4 and libadwaita).
 cmd_ui_path() {
   local ui="" d
+  if (( BUNDLED )); then
+    [[ -x $SELF_DIR/snapboot-ui ]] && printf '%s\n' "$SELF_DIR/snapboot-ui"
+    return
+  fi
   if [[ -n ${SNAPBOOT_UI_BIN+x} ]]; then [[ -x ${SNAPBOOT_UI_BIN:-} ]] && printf '%s\n' "$SNAPBOOT_UI_BIN"; return; fi
   for d in "$SELF_DIR" "$(dirname "$SELF")"; do [[ -x $d/snapboot-ui ]] && { ui=$d/snapboot-ui; break; }; done
   [[ -z $ui ]] && ui=$(command -v snapboot-ui) || true

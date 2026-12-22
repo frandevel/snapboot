@@ -134,7 +134,11 @@ wm_autostart_install() {
   if grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then t "Already installed in %s\n" "$AUTOSTART"; return 0; fi
   grep -q 'escritorios-restaurar' "$AUTOSTART" && t "Warning: %s also starts escritorios-restaurar; remove that line or apps will open twice.\n" "$AUTOSTART"
   [[ -s $AUTOSTART && $(tail -c1 "$AUTOSTART" | wc -l) -eq 0 ]] && echo >>"$AUTOSTART"
-  { echo "$MARK_BEGIN"; printf 'o.exec_on_start(%s)\n' "\"$1 apply\""; echo "$MARK_END"; } >>"$AUTOSTART"
+  # Quote the executable for the shell, then encode the command as a Lua string.
+  local command literal
+  printf -v command '%q apply' "$1"
+  literal=$(jq -rn --arg command "$command" '$command | @json') || return 1
+  { echo "$MARK_BEGIN"; printf 'o.exec_on_start(%s)\n' "$literal"; echo "$MARK_END"; } >>"$AUTOSTART"
   t "Installed: autostart line added to %s\n" "$AUTOSTART"
 }
 # wm_autostart_file / wm_autostart_installed: where the login line goes and whether it is there.
