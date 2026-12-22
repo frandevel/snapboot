@@ -2,7 +2,7 @@
 # Maintainer: frandevel <f.serrano@devel.es>
 
 pkgname=snapboot
-pkgver=0.2.1            # debe coincidir con VERSION en bin/snapboot
+pkgver=0.3.0            # debe coincidir con VERSION en bin/snapboot
 pkgrel=1
 pkgdesc="Declarative startup layout for Omarchy (Hyprland): opens your apps and places each window"
 arch=('any')
@@ -14,7 +14,8 @@ optdepends=('uwsm: start the apps with uwsm-app (Omarchy default)'
             'gum: interactive menu (snapboot menu)')
 _tag="v$pkgver"
 source=("$pkgname-$pkgver.tar.gz::https://github.com/frandevel/snapboot/archive/refs/tags/${_tag}.tar.gz")
-sha256sums=('b14318b15a387f9f7a018fca4fab18a3b07b93f7f905d4ce05ff8cbdcf6852d8')
+# Use the recipe from main for the checksum of this release archive.
+sha256sums=('PENDING_RELEASE_ARCHIVE')
 
 package() {
   cd "$srcdir/snapboot-${_tag#v}"
