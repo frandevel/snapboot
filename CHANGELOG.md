@@ -6,6 +6,10 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+### Fixed
+
+- The configurator no longer stays on “Exporting…” if a command prints a non-UTF-8 diagnostic after writing the file. Unexpected worker errors now release the busy state and report failure so you can retry.
+
 ## [0.2.0] - 2026-12-22
 
 ### Added

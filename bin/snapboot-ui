@@ -525,7 +525,11 @@ def run_cli(args, env_extra=None, timeout=600):
     env = dict(os.environ)
     env.update(env_extra or {})
     try:
-        p = subprocess.run([snapboot_cmd()] + args, capture_output=True, text=True, env=env, timeout=timeout, stdin=subprocess.DEVNULL)
+        # Export reports are display text. A non-UTF-8 diagnostic must not turn
+        # a successful write into a failure. Keep structured output strict.
+        errors = "replace" if args[0] == "export" else "strict"
+        p = subprocess.run([snapboot_cmd()] + args, capture_output=True, encoding="utf-8",
+                           errors=errors, env=env, timeout=timeout, stdin=subprocess.DEVNULL)
         return p.returncode, p.stdout, p.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, "", str(e)
@@ -2207,10 +2211,7 @@ if HAVE_GTK:
             if self.sel is not None:
                 self.select_app(self.sel)
             self.canvas.queue_draw()
-            enabled = len([a for a in self.cfg.apps if a.get("enabled", "yes").lower() != "no"])
-            n = len(self.mons)
-            comp = ("● Hyprland · " + (T("%d monitors connected", n) if n != 1 else T("%d monitor connected", n))) if self.mons else "○ " + T("No compositor connected")
-            set_cut_text(self.status_lbl, "%s   %s" % (comp, T("%d apps · %d enabled", len(self.cfg.apps), enabled)))
+            self.refresh_all_status()
 
         def refresh_title(self):
             n = 1 if self.dirty() else 0
@@ -2224,6 +2225,11 @@ if HAVE_GTK:
             self.canvas.queue_draw()
             if a is not None and self.stack.get_visible_child_name() == "detail" and a is self.sel:
                 self.update_preview()
+            self.refresh_all_status()
+
+        def refresh_all_status(self):
+            if self.busy:
+                return
             enabled = len([x for x in self.cfg.apps if x.get("enabled", "yes").lower() != "no"])
             n = len(self.mons)
             comp = ("● Hyprland · " + (T("%d monitors connected", n) if n != 1 else T("%d monitor connected", n))) if self.mons else "○ " + T("No compositor connected")
@@ -2804,6 +2810,8 @@ if HAVE_GTK:
             return tmp
 
         def export_to(self, path, keep_urls):
+            if self.busy:
+                return
             if os.path.abspath(path) == os.path.abspath(self.path):
                 self.toast(T("That is your own configuration file; choose another name."))
                 return
@@ -3089,7 +3097,11 @@ if HAVE_GTK:
             set_cut_text(self.status_lbl, label)
 
             def work():
-                res = run_cli(args, env)
+                try:
+                    res = run_cli(args, env)
+                except Exception as exc:
+                    # Always release busy and run the operation's cleanup on GTK.
+                    res = (127, "", str(exc) or type(exc).__name__)
                 GLib.idle_add(finish, res)
 
             def finish(res):
@@ -3099,9 +3111,6 @@ if HAVE_GTK:
                 return False
             import threading
             threading.Thread(target=work, daemon=True).start()
-
-        def refresh_all_status(self):
-            self.changed()
 
         def do_try(self):
             import tempfile
