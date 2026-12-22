@@ -96,6 +96,36 @@ wm_place() {
   PLACED_WS=$ws
 }
 
+# --- the configurator's own window -----------------------------------------------
+# Make the next window of CLASS open floating, centred on the focused monitor, at WxH
+# (logical pixels; by default 85% of the room the bars leave, at most 1920x1200). It is a
+# rule in the running session, set before the window exists, so the window never takes a
+# tile and never reshuffles the others (which a capture is about to read). It is not
+# written to the user's configuration: each launch replaces the last one's, and a reload
+# or a new login drops it. Prints the size it chose, as WxH.
+#   wm_ui_window CLASS [WxH]
+wm_ui_window() {
+  local rx=$1 want=${2:-} size w h
+  rx="^${rx//./[.]}\$"
+  size=$(wm_monitors | jq -r --arg want "$want" '
+    ([.[]|select(.focused)]|first) // .[0] // {} |
+    (.scale // 1) as $s | ((.transform // 0) % 2 == 1) as $rot | (.reserved // [0,0,0,0]) as $r |
+    ((if $rot then .height else .width end // 1520) / $s - $r[0] - $r[2]) as $aw |
+    ((if $rot then .width else .height end // 900) / $s - $r[1] - $r[3]) as $ah |
+    ($want | capture("^(?<w>[0-9]+)x(?<h>[0-9]+)$")? // null) as $u |
+    if $u then [($u.w|tonumber), ($u.h|tonumber)] else [([$aw * 0.85, 1920] | min), ([$ah * 0.85, 1200] | min)] end |
+    [([.[0], $aw] | min), ([.[1], $ah] | min)] | map(floor) | "\(.[0]) \(.[1])"') || return 1
+  read -r w h <<<"$size"
+  [[ $w =~ ^[0-9]+$ && $h =~ ^[0-9]+$ && $w -gt 0 && $h -gt 0 ]] || return 1
+  local lua="if snapboot_ui_rule then snapboot_ui_rule:set_enabled(false) end; snapboot_ui_rule = hl.window_rule({ match = { class = \"$rx\" }, float = true, center = true, size = { $w, $h } })"
+  if [[ ${DRY:-0} == 1 ]]; then printf '    hyprctl eval %s\n' "$lua"
+  else
+    local out; out=$("$HYPRCTL" eval "$lua" 2>&1)
+    [[ $out == ok* ]] || { log "window rule failed: ${out:-no output}"; return 1; }
+  fi
+  echo "${w}x${h}"
+}
+
 # --- login autostart -------------------------------------------------------------
 # Add / remove the line that runs "snapboot apply" when the session starts.
 #   wm_autostart_install SNAPBOOT_PATH

@@ -22,6 +22,7 @@ prefix of your own, such as `sway_`, for helpers). Snapboot sources it once; `DR
 | `wm_place ADDR MON_JSON SLOT MODE GEOM` | move the window to its desktop and set `tile` / `float` / `fullscreen`; for `float` with `GEOM` (`x y w h` in percent) call the core helper `geom_px MON_JSON "$GEOM"` for pixels; set `PLACED_WS` to the desktop id |
 | `wm_focus ADDR` | give the window the keyboard focus |
 | `wm_autostart_install BIN` / `wm_autostart_uninstall` | add / remove the line that runs `BIN apply` at login (only inside your own marker comments) |
+| `wm_ui_window CLASS [WxH]` | optional: before the configurator opens, make the next window of that class float, centred on the focused monitor, at `WxH` (logical pixels) or a size of your own that fits the monitor; print the size as `WxH`. Only for the running session, never in the user's configuration. Without it the configurator opens wherever the compositor puts new windows |
 
 Data schema (Hyprland's JSON, so the Hyprland backend passes it through; another backend
 translates into it):

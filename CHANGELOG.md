@@ -8,6 +8,7 @@ the «Versions» section of the README.
 
 ### Fixed
 
+- Configurator: on Hyprland it now always opens floating and centred on the active monitor, sized to it, instead of taking a tile. A tile moved the other windows around, so «Capture what is on screen» could save a layout that was not yours. The rule lasts only for the session and does not touch your Hyprland configuration.
 - Configurator: the right panel no longer gets cut off in narrow windows or tiles. It folds and unfolds with the button in its header or `F9` (the choice is remembered), and the toolbar, key hints and both panels wrap or shorten long text with a tooltip instead of hiding controls; when space is short the canvas shrinks.
 
 ## [0.1.0] - 2026-12-20

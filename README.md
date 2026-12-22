@@ -119,6 +119,9 @@ libadwaita). The shell script itself needs none of them (with `install.sh` on an
 install `python-gobject`, `python-cairo`, `gtk4` and `libadwaita` yourself) and the window does not
 reimplement anything: it reads and writes the config file (comments and order are kept) and
 asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for capturing.
+On Hyprland it always opens floating and centred on the active monitor, sized to it, so it
+never takes a tile and moves your other windows before a capture. That is a rule for the
+running session only (`hyprctl eval`); your Hyprland configuration is not touched.
 
 - **Left**: the apps in start order, with a switch each (disabling does not delete).
 - **Centre**: your monitors at their real position, the desktop (1…0) you pick on each one, and

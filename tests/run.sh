@@ -755,6 +755,7 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: the panel stays folded next time; opening the detail unfolds it" bash -c "jq -se '(.[4].panel|not) and .[5].panel' $T/lay.jsonl && jq -e '.right_panel == true' $SNAPBOOT_STATE_DIR/ui.json"
   check "GUI: F9 is in the keys help and the key hints" bash -c "grep -qF '(\"F9\", T(\"Show / hide the side panel\"))' $AQUI/bin/snapboot-ui && grep -qF '(\"F9\", T(\"fold panel\"))' $AQUI/bin/snapboot-ui"
   check "GUI: the narrow-window run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  check "GUI: the configurator asks for its floating rule before it opens" grep -qF 'size = { 900, 700 }' "$MOCK_DIR/eval.log"
   rm -f "$SNAPBOOT_STATE_DIR/ui.json"
   rm -f "$SNAPBOOT_CONFIG"; : >"$SNAPBOOT_AUTOSTART"
   SNAPBOOT_BAR=shell SNAPBOOT_UI_AUTORUN="wait 1200;sysdump $T/sys1.json;switch autostart on;wait 1500;switch bar on;wait 1500;welcome empty;wait 300;sysdump $T/sys2.json;quit" \
@@ -770,6 +771,23 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
 else
   echo "  (skipped: needs xvfb-run and python-gobject with GTK 4 and libadwaita)"
 fi
+
+echo "== the configurator opens floating and centred"
+desk; rm -f "$MOCK_DIR/eval.log"
+check "sized from the focused monitor, less the bars (85%, at most 1920x1200)" test "$($S ui-window)" = 1920x1198
+ev=$(cat "$MOCK_DIR/eval.log" 2>/dev/null)
+check "a rule floats and centres the configurator's class" has "$ev" 'hl.window_rule({ match = { class = "^io[.]github[.]frandevel[.]snapboot$" }, float = true, center = true, size = { 1920, 1198 } })'
+check "the last launch's rule is switched off first" has "$ev" 'if snapboot_ui_rule then snapboot_ui_rule:set_enabled(false) end; snapboot_ui_rule = '
+check "nothing is dispatched to existing windows" test ! -s "$MOCK_DIR/dispatch.log"
+laptop
+check "a scaled laptop panel counts in logical pixels" test "$($S ui-window)" = 1740x1062
+jq '[.[] | if .focused then .width=3840 | .height=2160 | .scale=1.5 | .transform=1 else . end]' "$MOCK_DIR/monitors.json" >"$MOCK_DIR/m2" && mv "$MOCK_DIR/m2" "$MOCK_DIR/monitors.json"
+check "a monitor turned on its side is taller than wide" test "$($S ui-window)" = 1224x1200
+check "SNAPBOOT_UI_SIZE is kept when it fits" test "$($S ui-window 900x700)" = 900x700
+check "…and cut to the monitor when it does not" test "$($S ui-window 5000x5000)" = 1440x2530
+check "without a session it prints nothing and does not fail" bash -c 'out=$(env -u SNAPBOOT_HYPRCTL '"$S"' ui-window) && test -z "$out"'
+check "docs/porting.md describes wm_ui_window" grep -qF '`wm_ui_window CLASS [WxH]`' "$AQUI/docs/porting.md"
+desk; rm -f "$MOCK_DIR/eval.log"
 
 echo "== version and changelog"
 ver=$(sed -n 's/^VERSION=\([^ #]*\).*/\1/p' "$AQUI/bin/snapboot" | head -1)

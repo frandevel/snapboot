@@ -1333,11 +1333,19 @@ if HAVE_GTK:
             self.picker = None   # the "+ Add app" dialog while it is open
             self.importer = None  # the Import… dialog while it is open
             w, h = 1520, 900
-            if os.environ.get("SNAPBOOT_UI_SIZE"):
+            want = os.environ.get("SNAPBOOT_UI_SIZE", "").lower()
+            if want:
                 try:
-                    w, h = [int(v) for v in os.environ["SNAPBOOT_UI_SIZE"].lower().split("x")]
+                    w, h = [int(v) for v in want.split("x")]
                 except ValueError:
-                    pass
+                    want = ""
+            # Before the window exists: ask the compositor to open it floating and centred,
+            # so it never takes a tile and reshuffles the windows a capture would read. On
+            # Wayland, start at the size it chose so nothing reflows when it maps.
+            rc, out, _ = run_cli(["ui-window"] + ([want] if want else []), timeout=10)
+            m = re.fullmatch(r"(\d+)x(\d+)", out.strip()) if rc == 0 else None
+            if m and not want and "Wayland" in type(Gdk.Display.get_default()).__name__:
+                w, h = int(m.group(1)), int(m.group(2))
             self.set_default_size(w, h)
             self.path = config_path()
             self.first_run = not os.path.exists(self.path)

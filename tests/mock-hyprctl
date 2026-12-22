@@ -9,5 +9,6 @@ case ${1:-} in
     echo "$2" >>"$M/dispatch.log"
     if [[ $2 =~ hl\.dsp\.focus\(\{\ window\ =\ \"address:([^\"]+)\" ]]; then echo "${BASH_REMATCH[1]}" >"$M/active"; fi
     echo ok ;;
+  eval) echo "$2" >>"$M/eval.log"; echo ok ;;
   *) echo "mock hyprctl: unsupported $*" >&2; exit 1 ;;
 esac
