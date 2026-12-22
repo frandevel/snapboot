@@ -559,8 +559,10 @@ app_block() {
   [[ $cls =~ $BROWSER_RX ]] || printf 'single = yes\n'
 }
 
-# Windows worth saving: mapped, visible, on a regular workspace.
-capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+# The windows a capture saves: mapped, on a real desktop, not skipped, not the one it was
+# run from, and never the configurator's own window, wherever the capture was started.
+capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" --arg ui "$UI_CLASS" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+                 and .class != $ui
                  and ($skip == "" or (.class|test($skip)|not)) and ($self == "" or .address != $self)) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
 
 # The window this command was launched from (usually the terminal): the client whose

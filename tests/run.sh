@@ -373,6 +373,31 @@ printf '[settings]\n' >"$SNAPBOOT_CONFIG"
 SNAPBOOT_SELF_PID=9001 $S add --previous --keep-self >/dev/null
 check "add --previous --keep-self takes it" bash -c "grep -q '^\[app org-gnome-resources\]\|^\[app resources\]\|org.gnome.Resources' $SNAPBOOT_CONFIG"
 
+echo "== the configurator is never captured"
+desk
+# Desktop 1 tiled in three: a notes app, a browser and the configurator; a terminal on desktop 2.
+{ client 0xc1 example-notes "Notes" 1 0 2572 1482 1130 1386 false 0 9301
+  client 0xc2 google-chrome "Example - Google Chrome" 1 0 3714 1482 1130 1386 false 0 9302
+  client 0xc3 io.github.frandevel.snapboot "Snapboot" 1 0 4856 1482 1130 1386 false 0 9303
+  client 0xc4 Alacritty "Alacritty" 2 0 2572 1482 3416 1386 false 0 9304; } | arr >"$MOCK_DIR/clients.json"
+mkdir -p "$T/proc"/{9301,9302,9303,9304,9305}
+printf '/usr/bin/example-notes\0' >"$T/proc/9301/cmdline"; printf '/usr/bin/alacritty\0' >"$T/proc/9304/cmdline"
+printf '9305 (bash) S 9304 1 1 0 -1 0\n' >"$T/proc/9305/stat"; printf '9304 (alacritty) S 1 1 1 0 -1 0\n' >"$T/proc/9304/stat"
+names() { grep '^\[app ' <<<"$1" | tr '\n' ' '; }
+term=$(SNAPBOOT_SELF_PID=9305 $S capture --stdout)
+check "from a terminal: only the notes app and the browser, in screen order" test "$(names "$term")" = "[app example-notes] [app google-chrome] "
+menu=$(SNAPBOOT_SELF_PID=9002 $S capture --stdout)
+check "from the bar menu: the terminal stays, the configurator does not" test "$(names "$menu")" = "[app example-notes] [app google-chrome] [app alacritty] "
+keep=$(SNAPBOOT_SELF_PID=9305 $S capture --stdout --keep-self)
+check "--keep-self keeps the terminal, never the configurator" bash -c '! grep -q frandevel <<<"$1" && grep -q "^\[app alacritty\]" <<<"$1"' _ "$keep"
+jq '[.[]|select(.class != "io.github.frandevel.snapboot")]' "$MOCK_DIR/clients.json" >"$T/c-without.json"; cp "$MOCK_DIR/clients.json" "$T/c-with.json"
+cp "$T/c-without.json" "$MOCK_DIR/clients.json"; without=$(SNAPBOOT_SELF_PID=9002 $S capture --stdout); cp "$T/c-with.json" "$MOCK_DIR/clients.json"
+check "the rest comes out exactly as if the configurator were not open" bash -c 'diff <(tail -n +2 <<<"$1") <(tail -n +2 <<<"$2")' _ "$menu" "$without"
+printf '[settings]\n\n[app example-notes]\ncommand = example-notes\nclass = ^example-notes$\nmonitor = %s\ndesktop = 4\n' "$EXTMON" >"$SNAPBOOT_CONFIG"
+SNAPBOOT_SELF_PID=9002 $S capture --merge >/dev/null
+check "capture --merge adds the browser and the terminal, not the configurator" bash -c "grep -q '^desktop = 1' $SNAPBOOT_CONFIG && grep -q '^\[app google-chrome\]' $SNAPBOOT_CONFIG && ! grep -q frandevel $SNAPBOOT_CONFIG"
+rm -f "$SNAPBOOT_CONFIG"
+
 echo "== menu --gui (no terminal)"
 desk
 BIN=$T/bin; mkdir -p "$BIN"
