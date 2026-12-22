@@ -6,7 +6,13 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+### Added
+
+- Browser windows without a page: a Chromium-family browser entry with no `url` (not a web app) gets a warning in `check`, `apply --dry-run` and the configurator's **Try**. In the configurator the URL field shows only for browser windows, with a warning under it while it is empty, and the app list marks those entries «No URL».
+
 ### Fixed
+
+- Configurator: picking Google Chrome in **+ Add app** gave the class `^Google-chrome$` from its launcher file, which never matches its window (`google-chrome`), and a command without `--new-window`, so the page opened in a tab of a window that was already open. It now gets the window's class and `--new-window`, like `capture` writes it.
 
 - Configurator: the right panel no longer gets cut off in narrow windows or tiles. It folds and unfolds with the button in its header or `F9` (the choice is remembered), and the toolbar, key hints and both panels wrap or shorten long text with a tooltip instead of hiding controls; when space is short the canvas shrinks.
 

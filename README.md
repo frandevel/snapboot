@@ -200,6 +200,12 @@ kept, not the other tabs of the window. Web apps (`--app=`, `omarchy-launch-weba
 already carry their URL in `command` and are left alone. You can edit or clear the URL
 by hand or in the configurator (field **URL** of the entry).
 
+A browser window with no `url` opens without a page, so `check`, `apply --dry-run` and the
+configurator's **Try** warn about it. In the configurator the **URL** field shows only for
+these browser windows; when it is empty a warning sits under it and the app list marks the
+entry **No URL**. Picking Google Chrome (or another of these browsers) in **+ Add app** gives
+the class of its window and `--new-window`, and leaves the cursor in the URL field.
+
 > **"Continue where you left off".** If the browser reopens its last session when it
 > starts (`session.restore_on_startup = 1` in the profile's `Preferences`), the restored
 > windows and the ones Snapboot opens add up: they may appear twice. `capture`, `check`
