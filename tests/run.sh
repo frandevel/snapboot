@@ -820,6 +820,7 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   aout=$(PATH=$T/pbin:$PATH $S apply --only google-chrome 2>&1)
   check "apply opens that page in a new browser window and places it" bash -c "test \"\$(cat $T/chrome-args)\" = '--new-window https://example.org/start' && grep -q '^\[google-chrome\] ok: ' <<<\"\$1\" && test -s $MOCK_DIR/dispatch.log" _ "$aout"
   check "GUI: the browser run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  check "GUI: explicit list and map clicks open details, switches and drags do not" bash "$AQUI/tests/ui-detail.sh"
   check "GUI: Spanish export status recovers after delays and errors" bash "$AQUI/tests/ui-export.sh"
   # Export… / Import…: invented data only; a file chooser is skipped with autopath.
   desk

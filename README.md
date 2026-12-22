@@ -127,7 +127,11 @@ running session only (`hyprctl eval`); your Hyprland configuration is not touche
 - **Centre**: your monitors at their real position, the desktop (1…0) you pick on each one, and
   the apps on it drawn as Hyprland would tile them (50/50 splits), floating ones as cards.
 - **Right**: general settings, or the details of the selected app, with the exact lines
-  that will be written.
+  that will be written. Click an app in the list or on the map to open its details,
+  even if it is already selected or the panel is folded. Browser windows show the
+  saved URL here. Use **‹ Settings** to return to general settings. Moving through
+  the list with the arrow keys keeps your current panel open. Press Enter outside
+  a text field to open the details. The title bar shows the version reported by Snapboot.
 - **Toolbar**: *Capture what is on screen* (asks every time: merge or replace), *Try* (dry run,
   opens nothing), *Apply*, *Save* (keeps a backup).
 - **Export…** (`e`) / **Import…** (`i`): share your configuration as a file (see *Sharing a
@@ -375,7 +379,8 @@ bash tests/run.sh
 ```
 
 It also checks the configurator's file model and, if `xvfb-run` and GTK 4 are available, starts the
-window headless and drives it with keys. `tests/ui-run.sh "wait 800;shot out.png;quit"` runs it
+window headless and drives it with keys. The pointer regression test uses libXtst
+on a private Xvfb display (`bash tests/ui-detail.sh`). `tests/ui-run.sh "wait 800;shot out.png;quit"` runs it
 with generic demo data and saves a screenshot.
 
 Backend detection and the "compositor not supported" errors are covered too. A fake `hyprctl` (`tests/mock-hyprctl`) serves JSON copied from two real machines and

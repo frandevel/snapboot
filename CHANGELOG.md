@@ -6,6 +6,14 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+### Added
+
+- The configurator shows the Snapboot version next to its title.
+
+### Fixed
+
+- Clicking an app in the list or on the map now opens its details even when it is already selected or a settings field has focus. Browser URLs use the full panel width. Use **‹ Settings** to go back.
+
 ## [0.2.1] - 2026-12-22
 
 ### Fixed

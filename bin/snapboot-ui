@@ -23,6 +23,7 @@ ES = {
     "Save": "Guardar",
     "APPS · START ORDER": "APPS · ORDEN DE ARRANQUE",
     "+ Add app": "+ Añadir app",
+    "Settings": "Ajustes",
     "GENERAL SETTINGS": "AJUSTES GENERALES",
     "Start delay": "Retardo inicial",
     "Wait per app": "Espera por app",
@@ -1279,7 +1280,13 @@ if HAVE_GTK:
         def on_drag_end(self, gesture, dx, dy):
             d, self.drag = self.drag, None
             self.queue_draw()
-            if not d or not d["moved"] or d["kind"] != "move":
+            if not d or d["kind"] != "move":
+                return
+            # A card press selects immediately. Only open on a stationary
+            # release so unfolding the panel cannot move a drop target.
+            if not d["moved"]:
+                if abs(dx) + abs(dy) < 4 and d["app"] is self.win.sel:
+                    self.win.open_detail()
                 return
             tgt = d["target"]
             a = d["app"]
@@ -1509,6 +1516,10 @@ if HAVE_GTK:
             nm = Gtk.Label(label="Snapboot")
             nm.add_css_class("snap-name")
             tb.append(nm)
+            self.version_lbl = Gtk.Label(visible=False)
+            self.version_lbl.add_css_class("snap-muted")
+            self.version_lbl.add_css_class("snap-small")
+            tb.append(self.version_lbl)
             self.path_lbl = Gtk.Label()
             self.path_lbl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
             set_cut_text(self.path_lbl, self.path.replace(os.path.expanduser("~"), "~"))
@@ -1581,6 +1592,10 @@ if HAVE_GTK:
             self.listbox.set_selection_mode(Gtk.SelectionMode.SINGLE)
             self.listbox.set_focusable(False)
             self.listbox.connect("row-selected", self.on_row_selected)
+            # Activation also fires on a second click on the selected row.
+            # Selection changes and switch toggles must not open the panel.
+            self.listbox.set_activate_on_single_click(True)
+            self.listbox.connect("row-activated", self.on_row_activated)
             sc = Gtk.ScrolledWindow(vexpand=True)
             sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
             sc.set_propagate_natural_width(True)   # wider when the window has room
@@ -1854,6 +1869,9 @@ if HAVE_GTK:
 
         def show_system(self):
             st = self.sys or {}
+            if st.get("version"):
+                self.version_lbl.set_label("v" + st["version"])
+                self.version_lbl.set_visible(True)
             home = os.path.expanduser("~")
             auto, bar = st.get("autostart") or {}, st.get("bar") or {}
             for kind, d in (("autostart", auto), ("bar", bar)):
@@ -1973,13 +1991,18 @@ if HAVE_GTK:
             box.set_margin_end(20)
             box.set_margin_top(14)
             head = Gtk.Box()
-            head.append(section_label(T("APP DETAILS")))
+            self.settings_btn = key_button("‹ " + T("Settings"), "", self.close_detail)
+            self.settings_btn.add_css_class("flat")
+            head.append(self.settings_btn)
             self.pos_lbl = Gtk.Label(label="", hexpand=True, xalign=1)
             self.pos_lbl.add_css_class("snap-muted")
             self.pos_lbl.add_css_class("snap-small")
             head.append(self.pos_lbl)
             head.set_margin_bottom(12)
             box.append(head)
+            title = section_label(T("APP DETAILS"))
+            title.set_margin_bottom(8)
+            box.append(title)
             d = {}
             d["name"] = self.entry("", self.on_name)
             d["command"] = self.entry("", lambda v: self.set_field("command", v))
@@ -1989,7 +2012,7 @@ if HAVE_GTK:
             d["monitor"] = cut_dropdown()
             d["monitor"].connect("notify::selected", self.on_monitor_dd)
             for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
-                row = self.field_row(label, d[key])
+                row = self.field_row(label, d[key], stacked=(key == "url"))
                 box.append(row)
                 if key == "url":
                     # only browser windows open a page; one without it gets a warning
@@ -2180,6 +2203,12 @@ if HAVE_GTK:
             self.leave_field()
             self.select_app(row._app, from_list=True)
 
+        def on_row_activated(self, lb, row):
+            if not self.loading:
+                if self.sel is not row._app:
+                    self.select_app(row._app)
+                self.open_detail()
+
         def on_switch(self, a, state):
             if self.loading:
                 return False
@@ -2293,6 +2322,7 @@ if HAVE_GTK:
                 return
             self.fill_detail()
             self.stack.set_visible_child_name("detail")
+            self.stack.get_visible_child().get_vadjustment().set_value(0)
             self.show_right(True)            # the detail lives in the side panel: never open it folded
             self.update_hints()
             if edit_name:
@@ -3524,8 +3554,11 @@ if HAVE_GTK:
             elif op == "click":       # click NAME: a click on the app's card on the canvas
                 cv = self.canvas
                 card = next(h for h in cv.hits if h[4] == "app" and h[5].name == args[0])
-                cv.on_click(None, 1, card[0] + card[2] / 2, card[1] + card[3] / 2)
-            elif op == "select":      # select NAME: a click on the app's row in the list
+                x, y = card[0] + card[2] / 2, card[1] + card[3] / 2
+                cv.on_click(None, 1, x, y)
+                cv.on_drag_begin(None, x, y)
+                cv.on_drag_end(None, 0, 0)
+            elif op == "select":      # select NAME: change selection without activating
                 a = next(x for x in self.cfg.apps if x.name == args[0])
                 self.listbox.select_row(self.rows[a][0])
             elif op == "perform":     # perform ACTION: what a toolbar or footer button does
