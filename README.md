@@ -55,7 +55,7 @@ as usual.
 
 | Command | What it does |
 |---|---|
-| `capture [--stdout] [--output F] [--skip-class RX] [--keep-self] [--merge]` | Save the current layout as a config (`--merge`: update the position of entries that already exist, matched by class and title, add new windows, delete nothing, keep comments and order). The window you run it from (your terminal, even through tmux or a shell) is left out; `--keep-self` keeps it. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
+| `capture [--stdout] [--output F] [--skip-class RX] [--keep-self] [--merge]` | Save the current layout as a config (`--merge`: update the position of entries that already exist, matched by class and title, add new windows, delete nothing, keep comments and order). The window you run it from (your terminal, even through tmux or a shell) is left out; `--keep-self` keeps it. The configurator's own window is never captured, wherever you run it from. The previous file is kept in `~/.local/state/snapboot/backups/` (last 5 per file). |
 | `apply [--dry-run [--json]] [--only NAME]` | Open the apps and place them. `--dry-run` prints what it would do and touches nothing; `--json` prints the same plan as data, for other programs. |
 | `add [--delay N] [--previous [--keep-self]]` | Add the focused window (or the previous one, never the window you typed in) to the config. |
 | `remove NAME` / `list` | Remove an entry / list entries. |
@@ -119,6 +119,9 @@ libadwaita). The shell script itself needs none of them (with `install.sh` on an
 install `python-gobject`, `python-cairo`, `gtk4` and `libadwaita` yourself) and the window does not
 reimplement anything: it reads and writes the config file (comments and order are kept) and
 asks `snapboot` for the trial (`apply --dry-run --json`), for applying and for capturing.
+On Hyprland it always opens floating and centred on the active monitor, sized to it, so it
+never takes a tile and moves your other windows before a capture. That is a rule for the
+running session only (`hyprctl eval`); your Hyprland configuration is not touched.
 
 - **Left**: the apps in start order, with a switch each (disabling does not delete).
 - **Centre**: your monitors at their real position, the desktop (1…0) you pick on each one, and

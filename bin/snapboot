@@ -13,6 +13,7 @@ CONF=${SNAPBOOT_CONFIG:-$XCONF/snapboot/snapboot.conf}
 STATE_DIR=${SNAPBOOT_STATE_DIR:-$XSTATE/snapboot}
 LOG=$STATE_DIR/snapboot.log
 PROC=${SNAPBOOT_PROC:-/proc}
+UI_CLASS=io.github.frandevel.snapboot   # the configurator's window (application id)
 APP_DIRS=${SNAPBOOT_APP_DIRS:-$HOME/.local/share/applications:/usr/share/applications:/usr/local/share/applications}
 SELF=$(readlink -f "${BASH_SOURCE[0]}")
 SELF_DIR=$(dirname "$SELF")
@@ -558,8 +559,10 @@ app_block() {
   [[ $cls =~ $BROWSER_RX ]] || printf 'single = yes\n'
 }
 
-# Windows worth saving: mapped, visible, on a regular workspace.
-capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+# The windows a capture saves: mapped, on a real desktop, not skipped, not the one it was
+# run from, and never the configurator's own window, wherever the capture was started.
+capturable() { jq -c --arg skip "${1:-}" --arg self "${2:-}" --arg ui "$UI_CLASS" '[ .[] | select((.mapped // true) and (.hidden|not) and .workspace.id > 0
+                 and .class != $ui
                  and ($skip == "" or (.class|test($skip)|not)) and ($self == "" or .address != $self)) ] | sort_by(.workspace.id, .at[0], .at[1])' ; }
 
 # The window this command was launched from (usually the terminal): the client whose
@@ -1550,6 +1553,15 @@ cmd_ui() {
   [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
   SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
 }
+# Asked by snapboot-ui just before it opens its window, whichever way it was started: the
+# backend makes that window float, centred, so it never takes a tile and moves the windows
+# a capture is about to read. Prints the size it chose (WxH), or nothing when there is no
+# session or the backend has no wm_ui_window. Never fails.
+cmd_ui_window() {
+  wm_env_soft 2>/dev/null || return 0
+  declare -F wm_ui_window >/dev/null || return 0
+  wm_ui_window "$UI_CLASS" "${1:-}" || true
+}
 
 usage() {
   cat <<EOF
@@ -1599,6 +1611,7 @@ main() {
     list|ls) cmd_list ;;
     monitors) wm_env; monitors_json ;;
     ui) cmd_ui "$@" ;;
+    ui-window) cmd_ui_window "$@" ;;   # internal, for snapboot-ui
     status) cmd_status "$@" ;;
     import) a=""; for x in "$@"; do case $x in --merge|--replace|--map|--yes|-y|--plan|--json) a=1 ;; -*) ;; *) [[ -r $x ]] && is_share_file "$x" && a=1 ;; esac; done
             if [[ -n $a ]]; then cmd_share_import "$@"; else cmd_import "$@"; fi ;;
