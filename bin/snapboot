@@ -916,8 +916,11 @@ cmd_export() {
     fi
     [[ -n $web ]] && t "These commands hold a web address; check it is not private: %s\n" "$(paste -sd, <<<"$web" | sed 's/,/, /g')"
     [[ -n $proc ]] && t "These commands were copied from a running process and may hold a token or a password: %s\n" "$(paste -sd, <<<"$proc" | sed 's/,/, /g')"
-    while IFS= read -r v; do [[ -n $v ]] && t "Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n" "$v"; done <<<"$loose"
+    while IFS= read -r v; do
+      if [[ -n $v ]]; then t "Monitor \"%s\" is not connected: it is written as it is in your file; check it has no serial number.\n" "$v"; fi
+    done <<<"$loose"
   } >&$([[ $out == - ]] && echo 2 || echo 1)
+  return 0   # the notes above are advice; the file was written
 }
 
 # The program a command starts: its first word, after VAR=value words and "env".

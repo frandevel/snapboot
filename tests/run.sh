@@ -605,6 +605,15 @@ $S export "$T/share-urls.conf" --keep-urls >/dev/null
 check "export --keep-urls keeps them" grep -qx 'url = https://intranet.example.com/private' "$T/share-urls.conf"
 check "export refuses to overwrite its own config" bash -c "! $S export $SNAPBOOT_CONFIG 2>/dev/null && cmp -s $SNAPBOOT_CONFIG $T/own.conf"
 check "export to stdout" bash -c "$S export - 2>/dev/null | head -1 | grep -qx '# snapboot export 1'"
+# Every monitor connected, so no "not connected" note comes last: the exit code must still be 0.
+printf '[settings]\nfallback = %s\n\n[app notes]\ncommand = example-notes\nclass = ^ExampleNotes$\nmonitor = %s\ndesktop = 1\n\n[app web]\ncommand = chromium --new-window\nurl = https://example.com/start\nclass = ^chromium$\nmonitor = %s\ndesktop = 2\n' "$EXTMON" "$EXTMON" "$LG2" >"$T/conf/allhere.conf"
+printf '[settings]\n\n[app notes]\ncommand = example-notes\nclass = ^ExampleNotes$\nmonitor = %s\ndesktop = 1\n' "$EXTMON" >"$T/conf/nourl.conf"
+for c in allhere nourl; do for k in "" --keep-urls; do
+  rm -f "$T/x-$c.conf"
+  check "export ($c${k:+ $k}) to a file exits 0 and writes it" bash -c "SNAPBOOT_CONFIG=$T/conf/$c.conf $S export $T/x-$c.conf $k >/dev/null && test -s $T/x-$c.conf"
+  check "export ($c${k:+ $k}) to - exits 0" bash -c "SNAPBOOT_CONFIG=$T/conf/$c.conf $S export - $k 2>/dev/null | grep -qx '# snapboot export 1'; test \${PIPESTATUS[0]} = 0"
+done; done
+check "…the URL only with --keep-urls" bash -c "SNAPBOOT_CONFIG=$T/conf/allhere.conf $S export - --keep-urls 2>/dev/null | grep -qx 'url = https://example.com/start' && ! SNAPBOOT_CONFIG=$T/conf/allhere.conf $S export - 2>/dev/null | grep -q '^url'"
 
 # Round trip to a laptop: an external monitor of the same model and a laptop panel.
 laptop
