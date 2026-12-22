@@ -14,7 +14,7 @@ optdepends=('uwsm: start the apps with uwsm-app (Omarchy default)'
             'gum: interactive menu (snapboot menu)')
 _tag="v$pkgver"
 source=("$pkgname-$pkgver.tar.gz::https://github.com/frandevel/snapboot/archive/refs/tags/${_tag}.tar.gz")
-sha256sums=('a0eb32ab31ee6c0f1066c04a854a04fe69fefc6bf9d5468b7d74c486d21e1048')
+sha256sums=('e3f67616282b5fb36df5772e097659f1ba4f8020b6e4a0b3d44917cb72815ef0')
 
 package() {
   cd "$srcdir/snapboot-${_tag#v}"
