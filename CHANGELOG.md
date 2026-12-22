@@ -6,6 +6,8 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
 ### Added
 
 - Browser windows without a page: a Chromium-family browser entry with no `url` (not a web app) gets a warning in `check`, `apply --dry-run` and the configurator's **Try**. In the configurator the URL field shows only for browser windows, with a warning under it while it is empty, and the app list marks those entries «No URL».
@@ -49,5 +51,6 @@ the «Versions» section of the README.
 - Opening an app's detail no longer leaves the cursor in the «Name» field (only when adding a new app).
 - When it finishes, the focus always returns to the right window, even if the last app is slow to open.
 
-[Unreleased]: https://github.com/frandevel/snapboot/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/frandevel/snapboot/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/frandevel/snapboot/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/frandevel/snapboot/releases/tag/v0.1.0
