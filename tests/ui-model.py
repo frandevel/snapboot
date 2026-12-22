@@ -118,6 +118,14 @@ n, f, note = U.entry_from_app({"id": "org.example.Calculadora.desktop", "name": 
 check("app without StartupWMClass: class from the .desktop id, flagged as a guess", dict(f)["class"] == r"^org\.example\.Calculadora$" and "use Capture" in note)
 n, f, note = U.entry_from_app({"id": "x.desktop", "name": "Panel", "exec": "omarchy-launch-webapp https://panel.example.com/", "wmclass": ""})
 check("web app: Omarchy command kept, Chromium class, flagged", dict(f) == {"command": "omarchy-launch-webapp https://panel.example.com/", "class": r"^chrome-panel\.example\.com__-.+$"} and "use Capture" in note)
+n, f2, note2 = U.entry_from_app({"id": "google-chrome.desktop", "name": "Google Chrome", "exec": "/usr/bin/google-chrome-stable %U", "wmclass": "Google-chrome"})
+check("browser: its window class (Chrome's file says Google-chrome), a new window each time", dict(f2) == {"command": "/usr/bin/google-chrome-stable --new-window", "class": "^google-chrome$"} and "URL" in note2)
+n, f2, note2 = U.entry_from_app({"id": "chromium.desktop", "name": "Chromium", "exec": "chromium --new-window %U", "wmclass": "chromium"})
+check("browser: --new-window is not added twice", dict(f2)["command"] == "chromium --new-window")
+B = U.Config("[app b]\ncommand = brave\nclass = ^Brave-browser$\n[app u]\ncommand = google-chrome-stable --new-window\nurl = https://example.org/\nclass = ^google\\-chrome$\n"
+             "[app w]\ncommand = chromium --app=https://app.example.org/\nclass = ^chromium$\n[app o]\ncommand = omarchy-launch-webapp https://x.example.org/\nclass = ^google-chrome$\n[app t]\ncommand = alacritty\nclass = ^Alacritty$\n")
+check("browser without url needs one; with url, web apps and other apps do not",
+      [(a.name, U.is_browser(a), U.needs_url(a)) for a in B.apps] == [("b", True, True), ("u", True, False), ("w", False, False), ("o", False, False), ("t", False, False)])
 c = U.Config("[app a]\ncommand = a\n")
 e = c.add_app("Calculadora Ejemplo", f, note)
 check("picked app: safe name and the note as a comment", e.name == "calculadora-ejemplo" and e.body[0].startswith("# (web app") and e.get("class").startswith("^chrome-"))
@@ -125,7 +133,7 @@ check("filter: every word, any order, any case", U.app_matches({"name": "Calcula
 import json, subprocess
 with tempfile.TemporaryDirectory() as d:
     os.makedirs(os.path.join(d, "bin"))
-    for prog in ("example-calc", "notas-demo", "omarchy-launch-webapp", "chromium", "flatpak", "ayudante-oculto"):
+    for prog in ("example-calc", "notas-demo", "omarchy-launch-webapp", "chromium", "flatpak", "ayudante-oculto", "google-chrome-stable"):
         with open(os.path.join(d, "bin", prog), "w") as fh:
             fh.write("#!/bin/sh\n")
         os.chmod(os.path.join(d, "bin", prog), 0o755)
@@ -140,7 +148,7 @@ with tempfile.TemporaryDirectory() as d:
     except (ValueError, IndexError):
         apps = []
 names = [a["name"] for a in apps]
-check("installed apps: read from the .desktop files, sorted by name", names == ["Calculadora Ejemplo", "Chat Ejemplo", "Notas Demo", "Panel Web Ejemplo", "Visor Ejemplo"])
+check("installed apps: read from the .desktop files, sorted by name", names == ["Calculadora Ejemplo", "Chat Ejemplo", "Google Chrome", "Notas Demo", "Panel Web Ejemplo", "Visor Ejemplo"])
 check("installed apps: hidden ones (NoDisplay) are left out", "Ayudante Oculto" not in names)
 check("installed apps: one whose program is not installed is left out, as in the launcher", "Sin Programa" not in names)
 check("installed apps: StartupWMClass is read", any(a["wmclass"] == "NotasDemo" for a in apps))

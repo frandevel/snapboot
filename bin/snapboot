@@ -29,6 +29,7 @@ declare -A ES=(
   ["Previous configuration kept in %s\n"]="La configuración anterior se guarda en %s\n"
   ["Browser windows: %d with the URL of their active tab, %d without (their tab could not be matched for sure).\n"]="Ventanas de navegador: %d con la URL de su pestaña activa, %d sin ella (no se pudo emparejar su pestaña con seguridad).\n"
   ["%s reopens its last session when it starts (\"Continue where you left off\", profile %s): its windows may open twice. Turn that off in the browser, or remove url from these entries."]="%s vuelve a abrir su última sesión al arrancar («Continuar donde lo dejaste», perfil %s): sus ventanas pueden abrirse dos veces. Desactívalo en el navegador o quita url de estas entradas."
+  ["opens without a page: add the URL it should open (url = ...)"]="se abre sin página: añade la URL que debe abrir (url = ...)"
   ["Edit the file to fix the commands marked TODO."]="Edita el fichero para corregir las órdenes marcadas con TODO."
   ["Created %s\n"]="Creado %s\n"
   ["%s already exists\n"]="%s ya existe\n"
@@ -281,8 +282,19 @@ check_browsers() {
     [[ -n $c ]] || continue
     rs=$(browser_restores "$c"); [[ -n $rs ]] && printf 'warning: %s\n' "$(restore_warning "$c" "$rs")"
   done < <(jq -r '[.apps[] | select((.url // "") != "" and (.enabled // "yes") != "no") | .class // empty] | unique[]' <<<"$CJ" | while IFS= read -r x; do class_name "$x"; echo; done)
+  local name cls cmd
+  while IFS=$'\t' read -r name cls cmd; do
+    bare_browser "$cls" "$cmd" "" && printf 'warning: [app %s]: %s\n' "$name" "$(no_page_note)"
+  done < <(jq -r '.apps[] | select((.url // "") == "" and (.enabled // "yes") != "no") | [._name, .class // "", .command // ""] | @tsv' <<<"$CJ")
   return 0
 }
+# A browser window (Chromium family, by its class) with no url opens on no page, or on
+# whatever the browser restores. Web apps (--app=, omarchy-launch-webapp) carry their page.
+bare_browser() {  # class command url → status 0 when the entry needs a url
+  local web='(^|/|[[:space:]])omarchy-launch(-or-focus)?-webapp([[:space:]]|$)|--app='
+  [[ -z $3 && $(class_name "$1") =~ $BROWSER_RX && ! $2 =~ $web ]]
+}
+no_page_note() { t "opens without a page: add the URL it should open (url = ...)"; }
 
 validate_conf() {
   local n=0 app name pr
@@ -1174,6 +1186,7 @@ apply_app() {
   tmo=$($f timeout "$(setting timeout 30)"); en=$($f enabled yes)
   [[ $en == no ]] && { say "[$name] disabled, skipped"; return; }
   local pr; pr=$(app_problems "$app"); [[ -n $pr ]] && { say "[$name] invalid entry, skipped: ${pr//$'\n'/; }"; return; }
+  bare_browser "$cls" "$cmd" "$url" && say "[$name] $(no_page_note)"
 
   # A browser window opens on its page: the URL goes after the command (--new-window ...).
   [[ -n $url && -n $cmd ]] && cmd+=" $(printf '%q' "$url")"

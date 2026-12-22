@@ -88,6 +88,57 @@ rm -rf "$XDG_CONFIG_HOME/google-chrome"
 out=$($S capture --stdout 2>&1); rc=$?
 check "no browser profile: capture works, no url" test "$rc" = 0 -a -z "$(grep '^url' <<<"$out")"
 check "url without a command is reported" has "$(printf '[app u]\nurl = https://example.com/\nclass = ^c$\nmonitor = M\ndesktop = 1\n' > $T/conf/u2.conf; SNAPBOOT_CONFIG=$T/conf/u2.conf $S check 2>&1)" "url needs a command"
+# A browser window with no url opens on no page: check, the dry run and the trial say so.
+# Web apps (--app=, omarchy-launch-webapp) carry their page; other apps never need a url.
+cat >"$T/conf/nopage.conf" <<'EOC'
+[app plain]
+command = google-chrome-stable --new-window
+class = ^google-chrome$
+monitor = Example Monitor 27
+desktop = 1
+[app paged]
+command = google-chrome-stable --new-window
+url = https://example.org/start
+class = ^google-chrome$
+monitor = Example Monitor 27
+desktop = 1
+[app brave]
+command = brave
+class = ^Brave-browser$
+monitor = Example Monitor 27
+desktop = 2
+[app webapp]
+command = chromium --app=https://app.example.org/
+class = ^chromium$
+monitor = Example Monitor 27
+desktop = 2
+[app launcher]
+command = omarchy-launch-webapp https://chat.example.org/
+class = ^google-chrome$
+monitor = Example Monitor 27
+desktop = 3
+[app off]
+command = chromium
+class = ^chromium$
+monitor = Example Monitor 27
+desktop = 3
+enabled = no
+[app term]
+command = alacritty
+class = ^Alacritty$
+monitor = Example Monitor 27
+desktop = 4
+EOC
+chk=$(SNAPBOOT_CONFIG=$T/conf/nopage.conf $S check 2>&1); rc=$?
+check "browser without url: check warns and still passes" test "$rc" = 0 -a "$(grep -c 'opens without a page' <<<"$chk")" = 2
+check "…for the plain browser and the other Chromium brand" bash -c 'grep -q "^warning: \[app plain\]: opens without a page: add the URL" <<<"$1" && grep -q "^warning: \[app brave\]" <<<"$1"' _ "$chk"
+check "…not for a url, web apps, disabled entries or other apps" bash -c '! grep -qE "\[app (paged|webapp|launcher|off|term)\]" <<<"$1"' _ "$chk"
+j=$(SNAPBOOT_CONFIG=$T/conf/nopage.conf $S apply --dry-run --json)
+check "dry run json: those two are warnings with the message" bash -c 'jq -e "[.apps[]|select(.status==\"warning\")|.name]==[\"plain\",\"brave\"] and ([.apps[]|select(.name==\"plain\")][0].messages|join(\" \")|test(\"without a page\"))" <<<"$1"' _ "$j"
+check "…and still start the browser" bash -c 'jq -e "[.apps[]|select(.name==\"plain\")][0].start|test(\"google-chrome-stable --new-window\$\")" <<<"$1"' _ "$j"
+check "…the others are ready or disabled" bash -c 'jq -e "[.apps[]|select(.name!=\"plain\" and .name!=\"brave\")|.status]|all(.==\"ready\" or .==\"disabled\" or .==\"reused\")" <<<"$1"' _ "$j"
+check "…in Spanish too" has "$(SNAPBOOT_LANG=es SNAPBOOT_CONFIG=$T/conf/nopage.conf $S check 2>&1)" "[app plain]: se abre sin página: añade la URL que debe abrir"
+check "the UI and the core use the same browser list" test "$(sed -n "s/^BROWSER_RX='\(.*\)'$/\1/p" "$AQUI/bin/snapboot")" = "$(sed -n 's/^BROWSER_RX = re.compile(r"\(.*\)")$/\1/p' "$AQUI/bin/snapboot-ui")"
 rm -f "$SNAPBOOT_CONFIG"
 
 echo "== apply --dry-run changes nothing"
@@ -736,13 +787,13 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   # GDesktopAppInfo leaves out apps whose program is not in PATH, so they get stub programs.
   desk
   X=$T/xdg; mkdir -p "$X" "$T/pbin"; cp -r "$AQUI/tests/fixtures/apps/applications" "$X/"; ln -sfn /usr/share/mime "$X/mime"
-  for p in example-calc notas-demo omarchy-launch-webapp chromium flatpak; do printf '#!/bin/sh\n' >"$T/pbin/$p"; chmod +x "$T/pbin/$p"; done
+  for p in example-calc notas-demo omarchy-launch-webapp chromium flatpak google-chrome-stable; do printf '#!/bin/sh\n' >"$T/pbin/$p"; chmod +x "$T/pbin/$p"; done
   cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/pick.jsonl" "$T/pickui.jsonl"
   XDG_DATA_DIRS=$X GSETTINGS_SCHEMA_DIR=/usr/share/glib-2.0/schemas XDG_CURRENT_DESKTOP=Hyprland PATH=$T/pbin:$PATH \
   SNAPBOOT_UI_AUTORUN="wait 800;key n;wait 400;pickdump $T/pick.jsonl;picksearch ejem;wait 200;pickdump $T/pick.jsonl;pickkey Down;pickdump $T/pick.jsonl;pickkey Return;wait 300;uidump $T/pickui.jsonl;key n;wait 300;pick notas;wait 300;uidump $T/pickui.jsonl;key n;wait 300;picktab windows;wait 2000;pickdump $T/pick.jsonl;pick resources;wait 300;key n;wait 300;pickcustom;wait 300;uidump $T/pickui.jsonl;key s ctrl;quit" \
     timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
   blk() { sed -n "/^\[app $1\]/,/^\$/p" "$SNAPBOOT_CONFIG"; }; export -f blk
-  check "GUI: + Add app lists the installed apps by name, hidden ones out" bash -c "sed -n 1p $T/pick.jsonl | jq -e '.rows==[\"Calculadora Ejemplo\",\"Chat Ejemplo\",\"Notas Demo\",\"Panel Web Ejemplo\",\"Visor Ejemplo\"] and .selected==\"Calculadora Ejemplo\"'"
+  check "GUI: + Add app lists the installed apps by name, hidden ones out" bash -c "sed -n 1p $T/pick.jsonl | jq -e '.rows==[\"Calculadora Ejemplo\",\"Chat Ejemplo\",\"Google Chrome\",\"Notas Demo\",\"Panel Web Ejemplo\",\"Visor Ejemplo\"] and .selected==\"Calculadora Ejemplo\"'"
   check "GUI: typing filters the list" bash -c "sed -n 2p $T/pick.jsonl | jq -e '(.rows|index(\"Notas Demo\"))==null and (.rows|length)==4'"
   check "GUI: the arrows move the selection" bash -c "sed -n 3p $T/pick.jsonl | jq -e '.selected==\"Chat Ejemplo\"'"
   check "GUI: Enter adds the web app with Chromium's class and says it is a guess" bash -c "blk chat-ejemplo | grep -qxF 'command = chromium --app=\"https://chat.example.org/\"' && blk chat-ejemplo | grep -qxF 'class = ^chrome-chat\\.example\\.org__-.+\$' && sed -n 1p $T/pickui.jsonl | jq -e '.sel==\"chat-ejemplo\" and .classnote and .panel==\"detail\" and (.picker|not)'" 
@@ -751,6 +802,24 @@ if command -v xvfb-run >/dev/null && python3 -c "import gi; gi.require_version('
   check "GUI: an open window gives its command, class and place" bash -c "blk org-gnome-resources | grep -qx 'command = resources' && blk org-gnome-resources | grep -qxF 'class = ^org\\.gnome\\.Resources\$' && blk org-gnome-resources | grep -q '^desktop = '"
   check "GUI: Custom… adds an empty entry to write by hand" bash -c "sed -n 3p $T/pickui.jsonl | jq -e '.sel==\"new-app\" and .editing' && blk new-app | grep -q '^class = '"
   check "GUI: the picker run did not crash" bash -c "! grep -qi traceback $T/ui.out"
+  # A browser window needs the page it opens: Google Chrome from the picker, its URL, save, apply.
+  # The fake google-chrome-stable writes down its arguments and opens a window in the mock.
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s/chrome-args\nexec %s/tests/mock-open google-chrome "Example page" 0\n' "$T" "$AQUI" >"$T/pbin/google-chrome-stable"
+  cp "$AQUI/tests/fixtures/ui-demo.conf" "$SNAPBOOT_CONFIG"; rm -f "$T/br.jsonl" "$T/br1.json" "$T/br2.json" "$T/chrome-args"
+  XDG_DATA_DIRS=$X GSETTINGS_SCHEMA_DIR=/usr/share/glib-2.0/schemas XDG_CURRENT_DESKTOP=Hyprland PATH=$T/pbin:$PATH \
+  SNAPBOOT_UI_AUTORUN="wait 800;key Return;select terminal;wait 200;uidump $T/br.jsonl;select browser;wait 200;uidump $T/br.jsonl;key Escape;key n;wait 400;pick chrome;wait 400;uidump $T/br.jsonl;perform try;wait 2500;trialdump $T/br1.json;uidump $T/br.jsonl;text url https://example.org/start;wait 200;uidump $T/br.jsonl;perform try;wait 2500;trialdump $T/br2.json;key Escape;key s ctrl;quit" \
+    timeout 60 xvfb-run -a -s "-screen 0 1600x1000x24" python3 -I "$AQUI/bin/snapboot-ui" >"$T/ui.out" 2>&1
+  check "GUI: no URL field for an app that is not a browser" bash -c "sed -n 1p $T/br.jsonl | jq -e '.sel==\"terminal\" and (.urlrow|not) and (.urlnote|not) and .pill==\"\"'"
+  check "GUI: a browser without url shows the field, the warning and a mark in the list" bash -c "sed -n 2p $T/br.jsonl | jq -e '.sel==\"browser\" and .urlrow and .urlnote and .pill==\"⚠ No URL\"'"
+  check "GUI: Google Chrome from the picker: its window class, a new window, the URL field ready" bash -c "blk google-chrome | grep -qx 'command = google-chrome-stable --new-window' && blk google-chrome | grep -qxF 'class = ^google-chrome\$' && sed -n 3p $T/br.jsonl | jq -e '.sel==\"google-chrome\" and .urlrow and .urlnote and .focus==\"url\" and .pill==\"⚠ No URL\"'"
+  check "GUI: Try marks it: opens without a page" bash -c "jq -e '[.apps[]|select(.name==\"google-chrome\")][0]|.status==\"warning\" and (.messages|join(\" \")|test(\"without a page\"))' $T/br1.json && sed -n 4p $T/br.jsonl | jq -e '.pill==\"⚠ No URL\"'"
+  check "GUI: with the URL written the warning and the mark go" bash -c "sed -n 5p $T/br.jsonl | jq -e '.urlrow and (.urlnote|not) and .pill==\"\"'"
+  check "GUI: …and Try says it is ready, opening that page" bash -c "jq -e '[.apps[]|select(.name==\"google-chrome\")][0]|.status==\"ready\" and (.start|test(\"google-chrome-stable --new-window https://example.org/start\$\"))' $T/br2.json"
+  check "GUI: saved with url right after the command" bash -c "blk google-chrome | grep -A1 '^command = google-chrome-stable --new-window' | grep -qx 'url = https://example.org/start'"
+  sed -i 's/^launcher = .*/launcher =/' "$SNAPBOOT_CONFIG"; : >"$MOCK_DIR/dispatch.log"
+  aout=$(PATH=$T/pbin:$PATH $S apply --only google-chrome 2>&1)
+  check "apply opens that page in a new browser window and places it" bash -c "test \"\$(cat $T/chrome-args)\" = '--new-window https://example.org/start' && grep -q '^\[google-chrome\] ok: ' <<<\"\$1\" && test -s $MOCK_DIR/dispatch.log" _ "$aout"
+  check "GUI: the browser run did not crash" bash -c "! grep -qi traceback $T/ui.out"
   # Export… / Import…: invented data only; a file chooser is skipped with autopath.
   desk
   sed 's|^command = google-chrome$|command = google-chrome --new-window\nurl = https://intranet.example.com/panel|' "$AQUI/tests/fixtures/ui-demo.conf" >"$SNAPBOOT_CONFIG"

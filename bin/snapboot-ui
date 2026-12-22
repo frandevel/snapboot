@@ -126,6 +126,8 @@ ES = {
     "Not connected": "No conectado",
     "%d app(s) point to a monitor that is not connected.": "%d app(s) apuntan a un monitor que no está conectado.",
     "new-app": "nueva-app",
+    "This window opens without a page. Add the URL it should open.": "Esta ventana se abre sin página. Añade la URL que debe abrir.",
+    "No URL": "Sin URL",
     "The class is a guess: if the window is not placed, open the app and use Capture to get the real one.": "La clase es una suposición: si la ventana no se coloca, abre la app y usa «Capturar» para tomar la real.",
     "Add app": "Añadir app",
     "Search an app by its name…": "Busca una app por su nombre…",
@@ -563,6 +565,9 @@ def backup_file(path, keep=5):
 FIELD_CODES = set("fFuUdDnNickvm")
 WEBAPP_HINT_RX = re.compile(r"(^|/|\s)(omarchy-launch(-or-focus)?-webapp)\b|--app=")
 URL_RX = re.compile(r"https?://[^\s\"']+")
+# Chromium-family browser windows, by class: the same list as BROWSER_RX in bin/snapboot
+# (a test keeps them equal). Such a window opens on the page in url.
+BROWSER_RX = re.compile(r"^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$")
 
 
 def clean_exec(s):
@@ -594,6 +599,24 @@ def webapp_class(url):
     return "^chrome-" + rx_escape(name) + "-.+$"
 
 
+def class_name(rx):
+    """Class regex of an entry → the plain class (^google-chrome$ → google-chrome), as bin/snapboot does."""
+    rx = rx or ""
+    rx = rx[1:] if rx.startswith("^") else rx
+    rx = rx[:-1] if rx.endswith("$") else rx
+    return rx.replace("\\", "")
+
+
+def is_browser(a):
+    """A browser window (not a web app): it opens on the page in url."""
+    return bool(BROWSER_RX.match(class_name(a.get("class")))) and not WEBAPP_HINT_RX.search(a.get("command"))
+
+
+def needs_url(a):
+    """A browser window with no url: it would open without a page (snapboot check says so too)."""
+    return is_browser(a) and not a.get("url")
+
+
 def entry_from_app(app):
     """App dict {id, name, exec, wmclass} → (name, [(key, value)], note)."""
     cmd = clean_exec(app.get("exec", ""))
@@ -601,8 +624,18 @@ def entry_from_app(app):
     if url:
         return app["name"], [("command", cmd), ("class", webapp_class(url))], \
             "web app: the window class is the one Chromium gives it; if the window is not placed, use Capture to get the real one"
-    if app.get("wmclass"):
-        return app["name"], [("command", cmd), ("class", "^" + rx_escape(app["wmclass"]) + "$")], \
+    wm = app.get("wmclass") or ""
+    if wm and not BROWSER_RX.match(wm) and BROWSER_RX.match(wm.lower()):
+        wm = wm.lower()       # Chrome's file says Google-chrome; its window is google-chrome
+    base = re.sub(r"\.desktop$", "", app.get("id") or "")
+    if BROWSER_RX.match(wm or base):
+        # a browser opens one window per entry, on its url: like capture writes it
+        if "--new-window" not in cmd.split():
+            cmd += " --new-window"
+        return app["name"], [("command", cmd), ("class", "^" + rx_escape(wm or base) + "$")], \
+            "picked from the installed apps; a browser: add the URL it should open"
+    if wm:
+        return app["name"], [("command", cmd), ("class", "^" + rx_escape(wm) + "$")], \
             "picked from the installed apps; class from its .desktop file"
     base = re.sub(r"\.desktop$", "", app.get("id") or "") or os.path.basename(cmd.split(" ")[0]) or "app"
     return app["name"], [("command", cmd), ("class", "^" + rx_escape(base) + "$")], \
@@ -1952,7 +1985,16 @@ if HAVE_GTK:
             d["monitor"] = cut_dropdown()
             d["monitor"].connect("notify::selected", self.on_monitor_dd)
             for key, label in (("name", T("Name")), ("command", T("Command")), ("url", "URL"), ("class", T("Class")), ("title", T("Title")), ("monitor", T("Monitor"))):
-                box.append(self.field_row(label, d[key]))
+                row = self.field_row(label, d[key])
+                box.append(row)
+                if key == "url":
+                    # only browser windows open a page; one without it gets a warning
+                    d["urlrow"] = row
+                    d["urlnote"] = fit_label(Gtk.Label(label=T("This window opens without a page. Add the URL it should open."), xalign=0))
+                    d["urlnote"].add_css_class("snap-warn")
+                    d["urlnote"].add_css_class("snap-small")
+                    d["urlnote"].set_margin_bottom(6)
+                    box.append(d["urlnote"])
                 if key == "class":
                     # the class of an app picked from the list may be a guess (web apps, no StartupWMClass)
                     d["classnote"] = fit_label(Gtk.Label(label=T("The class is a guess: if the window is not placed, open the app and use Capture to get the real one."), xalign=0))
@@ -2108,7 +2150,10 @@ if HAVE_GTK:
             for c in ("snap-pill", "snap-pill-err"):
                 pill.remove_css_class(c)
             pill.set_label("")
-            if st in ("warning", "error"):
+            if st != "error" and needs_url(a):
+                pill.set_label("⚠ " + T("No URL"))
+                pill.add_css_class("snap-pill")
+            elif st in ("warning", "error"):
                 pill.set_label(T("warning(s)").replace("(s)", "") if False else ("aviso" if LANG == "es" else "warning") if st == "warning" else "error")
                 pill.add_css_class("snap-pill")
                 if st == "error":
@@ -2273,6 +2318,7 @@ if HAVE_GTK:
             d["url"].set_text(a.get("url"))
             d["class"].set_text(a.get("class"))
             d["classnote"].set_visible(any(ln.lstrip().startswith("#") and "use Capture" in ln for ln in a.body))
+            self.update_url_hint()
             d["title"].set_text(a.get("title"))
             d["timeout"].set_text(a.get("timeout"))
             labels = self.mon_names()
@@ -2306,6 +2352,14 @@ if HAVE_GTK:
             if self.sel is not None:
                 self.d["preview"].set_label(self.cfg.block_text(self.sel))
 
+        def update_url_hint(self):
+            """The URL field shows for browser windows (or when it has a url); a warning when it is empty."""
+            a = self.sel
+            if a is None:
+                return
+            self.d["urlrow"].set_visible(is_browser(a) or bool(a.get("url")))
+            self.d["urlnote"].set_visible(needs_url(a))
+
         def set_field(self, key, value):
             a = self.sel
             if a is None:
@@ -2315,6 +2369,9 @@ if HAVE_GTK:
                 a.set(key, value)
             else:
                 a.delete(key)
+            if key in ("url", "class", "command"):
+                self.status_of.pop(a.name, None)    # the last Try no longer says how it is
+                self.update_url_hint()
             if key == "class":   # a class written by hand is no longer a guess
                 a.body = [ln for ln in a.body if not (ln.lstrip().startswith("#") and "use Capture" in ln)]
                 self.d["classnote"].set_visible(False)
@@ -2495,6 +2552,8 @@ if HAVE_GTK:
             name, fields, note = entry_from_app(app)
             c = self.cfg.add_app(name, fields + [("monitor", self.new_entry_monitor()), ("desktop", "1"), ("mode", "tile")], note)
             self.entry_added(c)
+            if needs_url(c):     # the one thing left to fill: the page it opens
+                GLib.idle_add(lambda: self.sel is c and self.d["url"].grab_focus() and False)
 
         def add_from_window(self, w):
             """An entry from an open window, as capture writes it: command, class and where it is now."""
@@ -3469,7 +3528,10 @@ if HAVE_GTK:
                 dlg = getattr(self, "remove_dlg", None)
                 with open(args[0], "a", encoding="utf-8") as fh:
                     fh.write(json.dumps({"sel": self.sel.name if self.sel else None, "names": self.cfg.names(),
-                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(), "classnote": self.d["classnote"].get_visible(), "picker": self.picker is not None,
+                                         "field": self.d["name"].get_text(), "panel": self.stack.get_visible_child_name(), "classnote": self.d["classnote"].get_visible(),
+                                         "urlrow": self.d["urlrow"].get_visible(), "urlnote": self.d["urlnote"].get_visible(),
+                                         "pill": self.rows[self.sel][5].get_label() if self.sel in self.rows else None,
+                                         "focus": next((k for k, w in self.d.items() if isinstance(w, Gtk.Widget) and f is not None and (f is w or f.get_parent() is w)), None), "picker": self.picker is not None,
                                          "editing": isinstance(f, Gtk.Editable) or isinstance(getattr(f, "get_parent", lambda: None)(), Gtk.Editable),
                                          "dialog": dlg.get_heading() if dlg is not None and hasattr(dlg, "get_heading") else None}) + "\n")
             elif op == "pick":        # pick [TEXT…]: write TEXT in the picker's search and press Enter
