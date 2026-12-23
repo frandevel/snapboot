@@ -152,12 +152,37 @@ check("installed apps: read from the .desktop files, sorted by name", names == [
 check("installed apps: hidden ones (NoDisplay) are left out", "Ayudante Oculto" not in names)
 check("installed apps: one whose program is not installed is left out, as in the launcher", "Sin Programa" not in names)
 check("installed apps: StartupWMClass is read", any(a["wmclass"] == "NotasDemo" for a in apps))
+# Every path into a generated block has the same one-line boundary.
+private = U.Config()
+entry = private.add_app("Café", [("class", "Photo\r\n[app extra]"), ("monitor", "A\ncommand = extra")],
+                        "picked\u2028[settings]\nlauncher = extra")
+entry.set("title", "Árbol 🦉\r\n[app extra]\u0085command = extra")
+entry.set("command", r"demo --label 'é\nx'")
+private.rename_app(entry, "海\n[app extra]")
+private.set_setting("fallback", "A\u2029command = extra")
+again = U.Config(private.dump())
+check("UI metadata cannot add entries or settings", len(again.apps) == 1 and not again.setting("launcher")
+      and not again.setting("command"))
+check("UI round trip keeps Unicode and explicit command", again.apps[0].get("title").startswith("Árbol 🦉")
+      and again.apps[0].get("command") == r"demo --label 'é\nx'")
+check("UI emits no injected directive", "command = extra" not in private.dump().splitlines()
+      and "launcher = extra" not in private.dump().splitlines())
 # save with backup
 with tempfile.TemporaryDirectory() as d:
     os.environ["SNAPBOOT_STATE_DIR"] = os.path.join(d, "state")
     p = os.path.join(d, "conf", "snapboot.conf")
     U.save_text(p, "a\n"); U.save_text(p, "b\n")
     check("save writes the file and keeps the previous one", open(p).read() == "b\n" and len(os.listdir(os.path.join(d, "state", "backups"))) == 1)
+    backups = os.path.join(d, "state", "backups")
+    old = os.path.join(backups, os.listdir(backups)[0])
+    log = os.path.join(d, "state", "snapboot.log")
+    open(log, "w").close()
+    for path in (old, log, p):
+        os.chmod(path, 0o644)
+    U.save_text(p, "private\n")
+    check("UI repairs permissions and keeps new backups private",
+          all(os.stat(path).st_mode & 0o777 == 0o600 for path in
+              [log, p] + [os.path.join(backups, n) for n in os.listdir(backups)]))
     for i in range(8):
         U.save_text(p, "v%d\n" % i)
     check("only the last 5 backups are kept", len(os.listdir(os.path.join(d, "state", "backups"))) == 5)

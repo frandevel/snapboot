@@ -4,6 +4,8 @@
 # backends/ (today: Hyprland / Omarchy). Needs bash and jq (+ hyprctl for the
 # Hyprland backend); the menu uses gum. MIT licence.
 set -u
+original_mask=$(umask)
+umask 077
 export LC_NUMERIC=C
 
 VERSION=0.3.0
@@ -79,7 +81,7 @@ declare -A ES=(
   ["No menu program found (needs omarchy-menu-select or walker)."]="No hay programa de menús (hace falta omarchy-menu-select o walker)."
   ["No editor found. The file is %s"]="No hay editor. El fichero es %s"
   ["Failed: %s"]="Ha fallado: %s"
-  ["Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log."]="Ensayo: se abrirían %d app(s) y se colocarían %d ventana(s). No se ha abierto nada. Detalle: Ver registro."
+  ["Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened."]="Ensayo: se abrirían %d app(s) y se colocarían %d ventana(s). No se ha abierto nada."
   ["Capture current screen"]="Capturar pantalla actual"
   ["Dry run (open nothing)"]="Ensayo (sin abrir nada)"
   ["Apply now"]="Aplicar ahora"
@@ -108,6 +110,7 @@ declare -A ES=(
   ["Applied."]="Aplicado."
   ["Added."]="Añadida."
   ["Removed."]="Quitada."
+  ["Invalid workspace: %s"]="Espacio de trabajo no válido: %s"
   ["The log is empty."]="El registro está vacío."
   ["Already installed in %s\n"]="Ya está instalado en %s\n"
   ["Merged into %s: %d updated, %d added, %d kept as they were\n"]="Mezclado en %s: %d actualizadas, %d añadidas, %d sin tocar\n"
@@ -154,8 +157,41 @@ t() { local f=$1; shift; [[ $L == es && -n ${ES[$f]:-} ]] && f=${ES[$f]}; # shel
   printf "$f" "$@"; }
 die() { printf 'snapboot: ' >&2; t 'error: %s\n' "$(t "$@")" >&2; exit 1; }
 
+# Only Snapboot's own files. Never follow a stale link into another file.
+private_file() {
+  [[ ! -L $1 ]] || return 1
+  [[ ! -e $1 ]] || { [[ -f $1 && -O $1 && $(stat -c %h -- "$1") == 1 ]] && chmod 600 -- "$1"; }
+}
+protect_files() {
+  local file
+  for file in "$STATE_DIR" "$STATE_DIR/backups"; do
+    [[ ! -L $file ]] || die "Cannot write %s" "$file"
+  done
+  # Include fixed temporary names left by interrupted older writers.
+  for file in "$CONF" "$CONF.ui.tmp" "$CONF.snapboot.tmp" "$CONF.tmp" \
+              "$LOG" "$LOG.1" "$STATE_DIR/ui.json" "$STATE_DIR/backups/"*.bak-*; do
+    private_file "$file" || die "Cannot write %s" "$file"
+  done
+}
+# Create the replacement beside the destination, never at a predictable path.
+replacement() { mktemp -- "$1.snapboot.XXXXXXXX"; }
+write_layout() {
+  local tmp
+  tmp=$(replacement "$1") || die "Cannot write %s" "$1"
+  printf '%s\n' "$2" >"$tmp" && mv -fT -- "$tmp" "$1" || {
+    rm -f -- "$tmp"; die "Cannot write %s" "$1"
+  }
+}
+
 log() { [[ ${DRY:-0} == 1 ]] && return 0; mkdir -p "$STATE_DIR" 2>/dev/null || return 0
+  [[ ! -L $LOG && ! -L $LOG.1 ]] || return 0
   [[ -f $LOG && $(stat -c %s "$LOG" 2>/dev/null || echo 0) -gt 204800 ]] && mv -f "$LOG" "$LOG.1"
+  if [[ ! -e $LOG ]]; then
+    local tmp
+    tmp=$(replacement "$LOG") || return 0
+    mv -nT -- "$tmp" "$LOG" || return 0
+    [[ ! -e $tmp ]] || rm -f -- "$tmp"
+  fi
   printf '%s %s\n' "$(date '+%F %T')" "$*" >>"$LOG"; }
 say() { printf '%s\n' "$*"; log "$*"; }
 
@@ -219,8 +255,14 @@ wm_env() {
   backend_load || die "%s" "$BACKEND_ERR"
   wm_connect || die "%s" "$WM_NOT_RUNNING"
 }
-monitors_json() { wm_monitors; }
-clients_json()  { wm_clients; }
+# One physical line per field, including for readers that split on Unicode
+# line separators. Apply the same conversion when matching live windows.
+metadata() {
+  jq -c 'walk(if type == "string" then gsub("[\u0000-\u001f\u007f\u0085\u2028\u2029]"; " ") else . end)'
+}
+one_line() { jq -nr --arg s "$1" '$s | gsub("[\u0000-\u0008\u000a-\u001f\u007f\u0085\u2028\u2029]"; " ")'; }
+monitors_json() { wm_monitors | metadata; }
+clients_json()  { wm_clients | metadata; }
 active_addr()   { wm_active; }
 
 # ---------------------------------------------------------- configuration ---
@@ -230,7 +272,12 @@ conf_json() {
   local f=${1:-$CONF}
   [[ -r $f ]] || return 1
   awk '
-    function esc(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s); return s }
+    # Avoid implementation-dependent awk replacement escapes: a literal
+    # backslash followed by n must survive a JSON round trip as two bytes.
+    function esc(s,    out, i) {
+      while ((i = index(s, "\\"))) { out = out substr(s, 1, i-1) "\\\\"; s = substr(s, i+1) }
+      s = out s; gsub(/"/, "\\\"", s); gsub(/\t/, "\\t", s); gsub(/\r/, "", s); return s
+    }
     function trim(s) { sub(/^[ \t\r]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
     function flush() { if (have) { printf "%s%s}", (first ? "" : ","), cur; first = 0 } }
     BEGIN { printf "["; first = 1; have = 0 }
@@ -340,8 +387,10 @@ mon_ambiguity() {  # monitors_json want
 backup_file() {
   local f=$1 d=$STATE_DIR/backups b; [[ -s $f ]] || return 0
   b=$(basename "$f"); mkdir -p "$d"
-  cp -f "$f" "$d/$b.bak-$(date +%Y%m%d-%H%M%S-%N)"
-  ls -1t "$d/$b".bak-* 2>/dev/null | tail -n +6 | while IFS= read -r old; do rm -f -- "$old"; done
+  local copy
+  copy=$(mktemp -- "$d/$b.bak-$(date +%Y%m%d-%H%M%S-%N)-XXXXXXXX") || die "Cannot write %s" "$d"
+  cat -- "$f" >"$copy" || die "Cannot write %s" "$copy"
+  ls -1t --zero -- "$d/$b".bak-* 2>/dev/null | tail -z -n +6 | while IFS= read -r -d '' old; do rm -f -- "$old"; done
 }
 
 # The monitor that takes the apps of a monitor that is not connected.
@@ -381,7 +430,7 @@ geom_pct() {  # monitor_json "at_x at_y w h" (pixels) → "x y w h" percent, one
 # ----------------------------------------------------------------- capture ---
 trim() { local s=$1; s=${s#"${s%%[![:space:]]*}"}; printf '%s' "${s%"${s##*[![:space:]]}"}"; }
 slug() { local s; s=$(printf '%s' "$1" | tr 'A-Z' 'a-z' | sed -E 's/\\//g; s/[^a-z0-9]+/-/g; s/^-+|-+$//g'); echo "${s:-app}"; }
-rx_escape() { printf '%s' "$1" | sed -E 's/[][\.^$*+?(){}|]/\\&/g'; }
+rx_escape() { printf '%s' "$1" | sed -E 's/[][\\.^$*+?(){}|]/\\&/g'; }
 BROWSER_RX='^(google-chrome|chromium|brave-browser|brave-origin|Brave-browser|microsoft-edge|Vivaldi-stable|helium)$'
 
 # --------------------------------------------------- browser session (URLs) ---
@@ -477,7 +526,7 @@ print(json.dumps(res))
 browser_tabs() {  # window class → JSON [{title,url}] of the active tab of each open window
   local root; root=$(browser_root "$1")
   [[ -n $root && -d $root ]] && command -v python3 >/dev/null 2>&1 || { echo '[]'; return; }
-  python3 -I -c "$SNSS_PY" tabs "$root" 2>/dev/null || echo '[]'
+  { python3 -I -c "$SNSS_PY" tabs "$root" 2>/dev/null || echo '[]'; } | metadata
 }
 browser_restores() {  # window class → profile names with "Continue where you left off"
   local root; root=$(browser_root "$1")
@@ -501,7 +550,7 @@ browser_bin() {  # pid → command name of the browser that owns the window
     */msedge*|*/microsoft-edge*) echo microsoft-edge-stable ;;
     */vivaldi*) echo vivaldi-stable ;;
     "") echo google-chrome-stable ;;
-    *) basename "$exe" ;;
+    *) printf '%q\n' "$(basename -- "$exe")" ;;
   esac
 }
 desktop_exec() {  # class → Exec line of its .desktop file (field codes removed)
@@ -519,7 +568,7 @@ desktop_exec() {  # class → Exec line of its .desktop file (field codes remove
 }
 # Best guess at the command that opens a window, plus where the guess came from.
 deduce_command() {  # client_json → "command<TAB>note"
-  local c cls pid cmd
+  local cls pid cmd
   cls=$(jq -r '.class' <<<"$1"); pid=$(jq -r '.pid' <<<"$1")
   if [[ $cls =~ ^(chrome|chromium|brave|msedge)-([a-p]{32})-(.+)$ ]]; then          # Chromium app by id
     printf '%s --profile-directory=%q --app-id=%s\tweb app (id from window class)\n' "$(browser_bin "$pid")" "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}"; return
@@ -536,12 +585,9 @@ deduce_command() {  # client_json → "command<TAB>note"
     return
   fi
   if cmd=$(desktop_exec "$cls"); then printf '%s\tfrom its .desktop file\n' "$cmd"; return; fi
-  if [[ -r $PROC/$pid/cmdline ]]; then
-    cmd=$(tr '\0' '\n' <"$PROC/$pid/cmdline" | while IFS= read -r a; do printf '%q ' "$a"; done)
-    cmd=${cmd% }
-    if [[ -n $cmd ]]; then printf '%s\tfrom the running process\n' "$cmd"; return; fi
-  fi
-  printf '%s\tTODO: could not deduce the command\n' "TODO"
+  # Process arguments can contain credentials. Still place a matching
+  # window, but leave launching to the user until they supply a command.
+  return 1
 }
 
 # One [app] block for a client. $1 client JSON, $2 monitors JSON, $3 entry name,
@@ -556,15 +602,20 @@ app_block() {
   printf '\n# %s\n[app %s]\n' "window title when captured: ${title:0:70}" "$name"
   if [[ $how == launch ]]; then
     [[ $cls =~ $BROWSER_RX && -n ${BTABS[$cls]:-} ]] && url=$(browser_url_for "${BTABS[$cls]}" "$title")
-    IFS=$'\t' read -r cmd note < <(deduce_command "$cl" "$url")
-    [[ $note == TODO* ]] && printf '# %s\n' "$note"
-    printf 'command = %s\n' "$cmd"
+    local guess
+    if guess=$(deduce_command "$cl" "$url"); then
+      cmd=${guess%$'\t'*}; note=${guess##*$'\t'}
+      [[ $note == TODO* ]] && printf '# %s\n' "$note"
+      printf 'command = %s\n' "$(one_line "$cmd")"
+    else
+      note="TODO: add a command to launch this app"
+      printf '# %s\n' "$note"
+    fi
     if [[ -n $url ]]; then
       printf 'url = %s\n' "$url"
-      [[ -n ${BRESTORE[$cls]:-} ]] && printf '# WARNING: %s\n' "$(restore_warning "$cls" "${BRESTORE[$cls]}")"
+      [[ -n ${BRESTORE[$cls]:-} ]] && printf '# WARNING: %s\n' "$(one_line "$(restore_warning "$cls" "${BRESTORE[$cls]}")")"
     fi
     [[ $note != TODO* ]] && printf '# (command: %s; edit it by hand if it is not right)\n' "$note"
-    [[ $note == *"running process"* ]] && printf '# WARNING: copied from the running process arguments. Remove any token, key or password before you share this file.\n'
   else
     printf '# opened by an earlier entry (same process); this one only places its window\n'
   fi
@@ -714,7 +765,7 @@ cmd_capture() {
   if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
   mkdir -p "$(dirname "$out")"
   if [[ -s $out ]]; then backup_file "$out"; t "Previous configuration kept in %s\n" "$STATE_DIR/backups/"; fi
-  printf '%s\n' "$text" >"$out"; t "Saved %d app(s) to %s\n" "$n" "$out"
+  write_layout "$out" "$text"; t "Saved %d app(s) to %s\n" "$n" "$out"
   capture_url_note "$body"
   grep -q TODO "$out" && { t "Edit the file to fix the commands marked TODO."; echo; }
 }
@@ -731,7 +782,7 @@ restore_warning() {  # class profiles
 
 cmd_init() {
   [[ -e $CONF ]] && { t "%s already exists\n" "$CONF"; return 0; }
-  mkdir -p "$(dirname "$CONF")"; example_conf >"$CONF"; t "Created %s\n" "$CONF"
+  mkdir -p "$(dirname "$CONF")"; write_layout "$CONF" "$(example_conf)"; t "Created %s\n" "$CONF"
 }
 
 # Add the focused window (or the previous one, or one after a delay) to the config.
@@ -740,7 +791,7 @@ cmd_init() {
 # entry whose app is not open now. Comments, commands and the order of the file stay.
 # Uses BLOCK / ORDER from cmd_capture.
 capture_merge() {
-  local out=$1 tmp plan cap ex
+  local out=$1 tmp plan cap ex dest
   tmp=$(mktemp "${TMPDIR:-/tmp}/snapboot-cap.XXXXXX") || die "Cannot create a temporary file."
   { for name in "${ORDER[@]}"; do printf '%s\n' "${BLOCK[$name]}"; done; } >"$tmp"
   cap=$(conf_json "$tmp") || cap='{"apps":[]}'; ex=$(conf_json "$out") || ex='{"apps":[]}'
@@ -756,10 +807,11 @@ capture_merge() {
     | . as $st | {upd, add, kept: (($ex.apps | map(._name)) - $st.used | length), matched: (.used | length)}')
   local names; names=$(jq -r '.apps[]._name' <<<"$ex")
   # edits: name TAB key TAB value (empty value = delete the line)
-  local edits; edits=$(jq -r '.upd[] | .name as $n | ["monitor","desktop","mode","geometry"][] as $k | [$n, $k, .[$k]] | @tsv' <<<"$plan")
+  local edits; edits=$(jq -r '.upd[] | .name as $n | ["monitor","desktop","mode","geometry"][] as $k | [$n, $k, .[$k]] | join("\t")' <<<"$plan")
   backup_file "$out"
-  awk -F'\t' -v edits="$edits" '
-    BEGIN { n = split(edits, L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[1] != "") val[f[1] SUBSEP f[2]] = f[3]; has[f[1]] = 1 } }
+  dest=$(replacement "$out") || die "Cannot write %s" "$out"
+  EDITS="$edits" awk -F'\t' '
+    BEGIN { n = split(ENVIRON["EDITS"], L, "\n"); for (i = 1; i <= n; i++) { split(L[i], f, "\t"); if (f[1] != "") val[f[1] SUBSEP f[2]] = f[3]; has[f[1]] = 1 } }
     function trim(x) { sub(/^[ \t\r]+/, "", x); sub(/[ \t\r]+$/, "", x); return x }
     function flush(   i, k, done, last) {
       if (cnt == 0) return
@@ -782,8 +834,8 @@ capture_merge() {
       cnt = 1; buf[1] = $0; key[1] = ""; next }
     { cnt++; buf[cnt] = $0; key[cnt] = ""
       if ($0 !~ /^[ \t]*(#|$)/ && index($0, "=") > 0) { kk = tolower(trim(substr($0, 1, index($0, "=") - 1))); if (kk in want) { key[cnt] = kk; seen[kk] = 1 } else key[cnt] = "_" } }
-    END { flush() }' "$out" >"$out.snapboot.tmp" || { rm -f "$tmp" "$out.snapboot.tmp"; die "Merge failed; the file was not changed."; }
-  mv -f "$out.snapboot.tmp" "$out"
+    END { flush() }' "$out" >"$dest" || { rm -f "$tmp" "$dest"; die "Merge failed; the file was not changed."; }
+  mv -fT -- "$dest" "$out" || die "Cannot write %s" "$out"
   # New windows: their blocks go at the end, with a free name.
   local nm new nadd=0 base i
   while IFS= read -r nm; do
@@ -825,9 +877,11 @@ cmd_remove() {
   load_conf
   jq -e --arg n "$1" '.apps[]|select(._name==$n)' <<<"$CJ" >/dev/null || die "No such entry: %s" "$1"
   backup_file "$CONF"
+  local tmp
+  tmp=$(replacement "$CONF") || die "Cannot write %s" "$CONF"
   awk -v n="$1" '
     /^[ \t]*\[/ { h=$0; sub(/^[ \t]*\[[ \t]*/,"",h); sub(/[ \t]*\].*$/,"",h); skip = (h == "app " n) }
-    !skip { print }' "$CONF" >"$CONF.tmp" && mv -f "$CONF.tmp" "$CONF"
+    !skip { print }' "$CONF" >"$tmp" && mv -fT -- "$tmp" "$CONF" || die "Cannot write %s" "$CONF"
   t "Removed %s\n" "$1"
 }
 
@@ -846,15 +900,16 @@ cmd_import() {
   local mons=[]; wm_env_soft && mons=$(monitors_json)
   local text n=0 ws cls cmd name b slot desc i
   declare -A seen=()
-  text=$(printf '# Imported from %s on %s\n\n%s\n' "$src" "$(date '+%F %T')" "$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')")
+  text=$(printf '# Imported from %s on %s\n\n%s\n' "$(one_line "$src")" "$(date '+%F %T')" "$(example_conf | sed -n '/^\[settings\]/,/^launcher/p')")
   while IFS='|' read -r ws cls cmd; do
-    ws=$(trim "$ws"); cls=$(trim "$cls"); cmd=$(trim "$cmd")
+    ws=$(trim "$ws"); cls=$(one_line "$(trim "$cls")"); cmd=$(one_line "$(trim "$cmd")")
     [[ -z $ws || $ws == \#* || -z $cmd ]] && continue
+    [[ $ws == - || $ws =~ ^[0-9]+$ ]] || die "Invalid workspace: %s" "$ws"
     name=$(slug "$cls"); i=${seen[$name]:-0}; seen[$name]=$((i+1)); [[ $i -gt 0 ]] && name="$name-$((i+1))"
     text+=$'\n'"[app $name]"$'\n'"command = $cmd"$'\n'"class = $cls"$'\n'
     if [[ $ws == - ]]; then text+="place = no"$'\n'
     else
-      slot=$(wm_desktop_slot "$ws"); desc=$(wm_desktop_owner "$ws" "$mons")
+      slot=$(wm_desktop_slot "$ws"); desc=$(one_line "$(wm_desktop_owner "$ws" "$mons")")
       if [[ -z $desc ]]; then desc="TODO"; echo "snapboot: $(t "Cannot resolve the monitor of workspace %s" "$ws")" >&2; fi
       text+="monitor = $desc"$'\n'"desktop = $slot"$'\n'"mode = tile"$'\n'
     fi
@@ -862,7 +917,7 @@ cmd_import() {
   done <"$src"
   if [[ $stdout == 1 ]]; then printf '%s\n' "$text"; return 0; fi
   mkdir -p "$(dirname "$out")"; backup_file "$out"
-  printf '%s\n' "$text" >"$out"; t "Imported %d app(s) into %s\n" "$n" "$out"
+  write_layout "$out" "$text"; t "Imported %d app(s) into %s\n" "$n" "$out"
 }
 
 # ------------------------------------------------------------ export / import ---
@@ -920,7 +975,7 @@ cmd_export() {
           | "\($k) = \(if $k == "monitor" then $ref[$v] else $v end)" ), "" )') || die "Failed: %s" "export"
   if [[ $out == - ]]; then printf '%s\n' "$text"
   else
-    printf '%s\n' "$text" >"$out.tmp.$$" && mv -f "$out.tmp.$$" "$out" || { rm -f "$out.tmp.$$"; die "Cannot write %s" "$out"; }
+    write_layout "$out" "$text"
   fi
   urls=$(jq -r '.apps[] | select((.url // "") != "") | ._name' <<<"$CJ")
   web=$(jq -r '.apps[] | select((.command // "") | test("[a-z]+://|www\\.")) | ._name' <<<"$CJ")
@@ -972,7 +1027,7 @@ share_problems() {
   [[ $(stat -c %s "$f" 2>/dev/null || echo 0) -le 1048576 ]] || { echo "the file is larger than 1 MB"; return; }
   iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || { echo "the file is not UTF-8 text"; return; }
   local raw
-  raw=$(LC_ALL=C grep -naP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: control characters/'
+  raw=$(LC_ALL=C grep -naP '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\r(?!$)|\xC2\x85|\xE2\x80[\xA8\xA9]' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: control characters/'
         LC_ALL=C grep -naP '\xE2\x80[\x8B-\x8F\xAA-\xAE]|\xE2\x81[\xA0-\xA9]|\xEF\xBB\xBF' "$f" | cut -d: -f1 | head -3 | sed 's/^/line /; s/$/: invisible or right-to-left characters (they can hide part of a command)/')
   [[ -n $raw ]] && { printf '%s\n' "$raw"; return; }
   first=$(head -1 "$f" | tr -d '\r')
@@ -1078,7 +1133,7 @@ cmd_share_import() {
   local missing='{}' name c p
   while IFS=$'\x1f' read -r name c; do
     [[ -z $c ]] && continue
-    p=$(program_missing "$c"); [[ -n $p ]] && missing=$(jq -c --arg n "$name" --arg p "$p" '.[$n] = $p' <<<"$missing")
+    p=$(one_line "$(program_missing "$c")"); [[ -n $p ]] && missing=$(jq -c --arg n "$name" --arg p "$p" '.[$n] = $p' <<<"$missing")
   done < <(jq -r '.apps[] | [._name, (.command // "")] | join("\u001f")' <<<"$J")
   local P; P=$(jq -c -n --argjson j "$J" --argjson cur "$cur" --argjson mp "$mplan" --argjson miss "$missing" --arg mode "$mode" \
        --arg file "$src" --argjson lm "$mons" '
@@ -1120,10 +1175,10 @@ cmd_share_import() {
   local text
   if [[ $mode == merge && -s $CONF ]]; then
     text=$(cat "$CONF"); text=${text%$'\n'}
-    [[ $n_add -gt 0 ]] && text+=$'\n\n'"# Imported from $(basename "$src") on $(date '+%F %T')"$'\n'"${blocks%$'\n'}"
+    [[ $n_add -gt 0 ]] && text+=$'\n\n'"# Imported from $(one_line "$(basename -- "$src")") on $(date '+%F %T')"$'\n'"${blocks%$'\n'}"
   else
     local CJ=$cur
-    text="# Snapboot configuration, imported from $(basename "$src") on $(date '+%F %T')."$'\n'
+    text="# Snapboot configuration, imported from $(one_line "$(basename -- "$src")") on $(date '+%F %T')."$'\n'
     text+="# \"snapboot example\" shows every option."$'\n\n'"[settings]"$'\n'
     text+=$(jq -r '.settings | to_entries[] | "\(.key) = \(.value)"' <<<"$P")$'\n'
     text+="backend = $(setting backend auto)"$'\n'"launcher = $(setting launcher "uwsm-app --")"$'\n\n'"${blocks%$'\n'}"
@@ -1137,7 +1192,7 @@ cmd_share_import() {
     else die "Nothing was changed: read the commands above and run it again with --yes to add them."; fi
   fi
   mkdir -p "$(dirname "$CONF")"; backup_file "$CONF"
-  printf '%s\n' "$text" >"$CONF.tmp.$$" && mv -f "$CONF.tmp.$$" "$CONF" || { rm -f "$CONF.tmp.$$"; die "Cannot write %s" "$CONF"; }
+  write_layout "$CONF" "$text"
   t "Imported %d app(s) into %s\n" "$n_add" "$CONF"
   [[ -n $(jq -r '.apps[] | select(.missing != "" and (.skip|not)) | .name' <<<"$P") ]] && t "Entries whose program is not installed stay off until you install it.\n"
   return 0
@@ -1199,7 +1254,10 @@ apply_app() {
   [[ -n $url && -n $cmd ]] && cmd+=" $(printf '%q' "$url")"
   if [[ -n $url ]]; then
     local bc rs; bc=$(class_name "$cls"); rs=$(browser_restores "$bc")
-    [[ -n $rs ]] && say "[$name] $(restore_warning "$bc" "$rs")"
+    if [[ -n $rs ]]; then
+      printf '[%s] %s\n' "$name" "$(one_line "$(restore_warning "$bc" "$rs")")"
+      log "[$name] browser session restore enabled"
+    fi
   fi
   local launcher; launcher=$(setting launcher "uwsm-app --")
   [[ -z $launcher || $launcher == "uwsm-app --" && -z $(command -v uwsm-app) ]] && launcher=""
@@ -1211,9 +1269,9 @@ apply_app() {
   if [[ -z $win && -n $cmd ]]; then
     if [[ ${DRY:-0} == 1 ]]; then printf '[%s] start: %s%s\n' "$name" "${launcher:+$launcher }" "$cmd"
     else
-      say "[$name] start: $cmd"
+      say "[$name] start"
       # shellcheck disable=SC2086
-      setsid $launcher bash -c "$cmd" >/dev/null 2>&1 </dev/null 9>&- &
+      (umask "$original_mask"; exec setsid $launcher bash -c "$cmd") >/dev/null 2>&1 </dev/null 9>&- &
     fi
   elif [[ -z $win && -z $cmd && ${DRY:-0} == 1 ]]; then printf '[%s] no command: only places a matching window\n' "$name"; fi
 
@@ -1296,8 +1354,10 @@ cmd_apply() {
   [[ $json == 1 ]] && { apply_plan_json "$only"; return; }
   local problems; problems=$(validate_conf); if [[ -n $problems ]]; then printf '%s\n' "$problems" >&2; fi
   if [[ $DRY == 0 ]]; then
-    exec 9>"${XDG_RUNTIME_DIR:-/tmp}/snapboot.lock"; flock -n 9 || die "Another snapboot is already running."
-    log "== apply start (config $CONF)"
+    lock=${XDG_RUNTIME_DIR:-$STATE_DIR}/snapboot.lock
+    mkdir -p "$(dirname "$lock")" && private_file "$lock" && exec 9>>"$lock" || die "Cannot write %s" "$lock"
+    flock -n 9 || die "Another snapboot is already running."
+    log "== apply start"
     [[ -z $only ]] && sleep "$(setting startup_delay 3)"
   else echo "# snapboot dry run: nothing is opened or moved"; fi
   local app n=0 first; first=$([[ $DRY == 0 ]] && active_addr)
@@ -1412,12 +1472,13 @@ bar_waybar_install() {
   fi
   backup_file "$f"
   local bin; bin=$(snapboot_bin)
+  local tmp; tmp=$(replacement "$f") || die "Cannot write %s" "$f"
   awk -v tag="$BAR_TAG" -v bin="$bin" '
     function esc(x) { gsub(/\\/, "\\\\", x); gsub(/"/, "\\\"", x); return x }
     !top && !/^[[:space:]]*(\/\/.*)?$/ { print; top=1
       printf "  \"custom/snapboot\": { \"format\": \"󰕮\", \"tooltip-format\": \"Snapboot\", \"on-click\": \"%s menu --gui\" }, %s\n", esc(bin), tag; next }
     /^[[:space:]]*"modules-right"[[:space:]]*:[[:space:]]*\[[[:space:]]*(\/\/.*)?$/ && !done { print; print "    \"custom/snapboot\", " tag; done=1; next }
-    { print }' "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+    { print }' "$f" >"$tmp" && mv -f "$tmp" "$f"
   t "Bar icon added to %s\n" "$f"
   bar_waybar_restart
 }
@@ -1425,7 +1486,8 @@ bar_waybar_uninstall() {
   local f; f=$(bar_waybar_conf)
   if [[ -f $f ]] && grep -qF -- "$BAR_TAG" "$f"; then
     backup_file "$f"
-    grep -vF -- "$BAR_TAG" "$f" >"$f.snapboot.tmp" && mv -f "$f.snapboot.tmp" "$f"
+    local tmp; tmp=$(replacement "$f") || die "Cannot write %s" "$f"
+    grep -vF -- "$BAR_TAG" "$f" >"$tmp" && mv -f "$tmp" "$f"
     t "Bar icon removed from %s\n" "$f"; bar_waybar_restart
   else t "Nothing to uninstall in %s\n" "$f"; fi
 }
@@ -1499,9 +1561,9 @@ gui_dry() {
   local out rc=0 n_start n_place
   out=$( (cmd_apply --dry-run) 2>&1) || rc=$?
   if [[ $rc -ne 0 ]]; then gui_notify "$(t "Failed: %s" "$(tail -n 2 <<<"$out")")"; return; fi
-  mkdir -p "$STATE_DIR" 2>/dev/null; { printf '%s dry run\n' "$(date '+%F %T')"; sed 's/^/    /' <<<"$out"; } >>"$LOG"
   n_start=$(grep -c '\] start:' <<<"$out" || true); n_place=$(grep -c -- '->' <<<"$out" || true)
-  gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened. Details: View log." "$n_start" "$n_place")"
+  log "dry run: $n_start starts, $n_place placements"
+  gui_notify "$(t "Dry run: %d app(s) would start, %d window(s) placed. Nothing was opened." "$n_start" "$n_place")"
 }
 cmd_menu_gui() {
   local o_cap o_dry o_apply o_add o_rm o_edit o_log o_ui o_auto o_yes o_no sel s names
@@ -1584,6 +1646,7 @@ cmd_ui() {
   # The launcher entry uses --or-menu: without the configurator it opens the bar menu.
   [[ -z $ui && $menu == 1 ]] && { cmd_menu_gui; return; }
   [[ -n $ui ]] || die "snapboot-ui is not installed (it needs python-gobject, gtk4 and libadwaita)."
+  umask "$original_mask"
   SNAPBOOT_BIN=$(snapboot_bin) exec "$ui" "$@"
 }
 # Asked by snapboot-ui just before it opens its window, whichever way it was started: the
@@ -1636,6 +1699,10 @@ EOF
 
 main() {
   local c=${1:-help}; [[ $# -gt 0 ]] && shift
+  case $c in
+    help|-h|--help|-v|--version|version|example) ;;
+    *) protect_files ;;
+  esac
   case $c in
     capture) cmd_capture "$@" ;;
     apply) cmd_apply "$@" ;;

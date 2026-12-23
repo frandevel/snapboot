@@ -84,7 +84,7 @@ as usual.
 ## Menu without a terminal and bar icon
 
 `snapboot menu --gui` shows: capture the current screen (asks first, because it replaces the
-config; a backup is kept), dry run (only a short summary is notified, the detail goes to the
+config; a backup is kept), dry run (only counts go to the notification and
 log), apply now, add the active window, remove an app, edit the configuration, view the log.
 Results arrive as `notify-send` notifications.
 
@@ -348,10 +348,27 @@ can import on their computer with `snapboot import FILE` (or **Import…**).
 
 ## Security note
 
-When `capture` cannot find a `.desktop` file for an app, it copies the command line of the
-running process (`/proc/PID/cmdline`). That line can contain **tokens, API keys or
-passwords** passed as arguments. Such entries carry a `# WARNING` comment: read the file
-before sharing it (or committing it to a dotfiles repo) and remove any secret.
+Capture and Add keep window titles, classes, monitor descriptions and other metadata
+on one line. The configurator applies the same boundary. Snapboot normalizes line
+breaks to spaces when matching windows too, and keeps Unicode text.
+
+Snapboot never copies a running process's argument list. It uses installed desktop
+entries or recognized browser launchers. If it cannot find a launcher, it leaves a
+TODO. The entry can still place an open window. Set its **Command** to start it at
+login. Use Merge to keep your existing commands when updating the layout.
+
+On filesystems with Unix permissions, the configuration, backups, temporary files,
+exports and logs are created owner-only (0600). Snapboot also tightens permissions
+on the active config, UI state, current and rotated logs and managed backups when
+used. Keep these in trusted directories. Use regular files owned by your account,
+without symbolic or hard links. Network and shared mounts may ignore permissions.
+
+Launch logs omit command lines and page URLs. Explicit previews, import reports,
+titles, browser session URLs and commands can still contain private data. Review
+layouts before sharing and only import commands you trust. **Older files are not
+scrubbed.** Inspect old layouts, backups, logs, leftover temporary files and exports,
+including synced copies. Remove sensitive content and rotate any exposed credentials.
+Existing commands are never removed automatically. Review them before enabling login.
 
 ## Hyprland dispatchers used
 

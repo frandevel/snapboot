@@ -6,6 +6,14 @@ the «Versions» section of the README.
 
 ## [Unreleased]
 
+### Security
+
+- Window titles and other metadata stay on one line in captured and edited layouts.
+  Restoring windows uses the same normalization.
+- Capture no longer copies process arguments. Set a command for unknown launchers.
+  Launch logs omit commands and URLs. Layouts, backups and logs use owner-only
+  permissions. Check older files for secrets before using or sharing them.
+
 ## [0.3.0] - 2026-12-22
 
 ### Added

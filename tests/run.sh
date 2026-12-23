@@ -20,7 +20,7 @@ check "web app by id: command rebuilt" has "$out" "command = google-chrome-stabl
 check "web app by URL: command rebuilt" has "$out" "command = omarchy-launch-webapp https://web.whatsapp.com/"
 check "browser window: --new-window and a TODO for the URL" has "$out" "command = google-chrome-stable --new-window"
 check "command from the .desktop file" has "$out" "command = resources"
-check "command from the process, quoted" has "$out" 'command = /usr/bin/mpv --player-operation-mode=pseudo-gui /tmp/a\ b.mp4'
+check "no launcher: place the window without capturing process arguments" hasnt "$(sect mpv "$out")" "command ="
 check "second window of one process: no command, told apart by title" insect chartapp-app-2 "$out" "title = ^ChartApp · NQ"
 check "…and it has no command" bash -c "! grep -q command <<<\"\$(awk '/^\[app chartapp-app-2\]/{p=1;next} /^\[/{p=0} p' <<<\"$out\")\""
 check "first window of that app waits for its own title" insect chartapp-app "$out" "title = ^ChartApp · ES"
@@ -55,7 +55,9 @@ check "desktop out of range is reported" has "$bad" "desktop must be 1-10"
 check "bad mode is reported" has "$bad" "mode must be tile, float or fullscreen"
 check "geometry without float is reported" has "$bad" "geometry"
 check "entry without class or monitor is reported" has "$bad" "[app b]"
-check "example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/snapboot.conf $S check"
+# Snapboot tightens permissions on its active config. Keep the originals untouched.
+cp -r "$AQUI/examples" "$T/examples"
+check "example config is valid" bash -c "SNAPBOOT_CONFIG=$T/examples/snapboot.conf $S check"
 check "'snapboot example' matches examples/snapboot.conf" test "$($S example)" = "$(cat "$AQUI/examples/snapboot.conf")"
 check "values may contain # and = (URLs)" bash -c "printf '[app u]\ncommand = chrome --new-window http://h/#a?b=c\nclass = ^c\$\nmonitor = M\ndesktop = 1\n' > $T/conf/u.conf; SNAPBOOT_CONFIG=$T/conf/u.conf $S check && SNAPBOOT_CONFIG=$T/conf/u.conf $S list | grep -q '^u '"
 
@@ -254,8 +256,8 @@ check "placed after 4 s" has "$(disp)" 'workspace = "1", follow = false'
 
 echo "== modes and workspaces (laptop in block 0, external monitor in block 1)"
 laptop
-check "Laptop example config is valid" bash -c "SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S check"
-export LP; LP=$(SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S apply --dry-run)
+check "Laptop example config is valid" bash -c "SNAPBOOT_CONFIG=$T/examples/two-monitors.conf $S check"
+export LP; LP=$(SNAPBOOT_CONFIG=$T/examples/two-monitors.conf $S apply --dry-run)
 check "Terminal (already open) goes to desktop 1 of the monitor = workspace 11" has "$LP" '[terminal] already open: would reuse window 0xb1'
 check "…Chrome too, next to it" bash -c "grep -A3 '^\[browser\]' <<<\"\$1\" | grep -q 'workspace 11'" _ "$LP"
 check "Mail and web app: desktop 1 of the laptop = workspace 1" bash -c "grep -A3 '^\[mail\]' <<<\"\$LP\" | grep -q 'workspace 1)' && grep -A3 '^\[web-app\]' <<<\"\$LP\" | grep -q 'workspace 1)'"
@@ -272,7 +274,7 @@ check "laptop at scale 1.25: size in layout pixels" bash -c "
   SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 1024, y = 500' && SNAPBOOT_CONFIG=$T/conf/s.conf $S apply --dry-run | grep -q 'x = 205, y = 235'"
 check "External monitor unplugged: its apps go to the laptop with the same desktop number" bash -c "
   jq '[.[]|select(.name==\"eDP-2\")]' $MOCK_DIR/monitors.json > $MOCK_DIR/m2 && mv $MOCK_DIR/m2 $MOCK_DIR/monitors.json
-  o=\$(SNAPBOOT_CONFIG=$AQUI/examples/two-monitors.conf $S apply --dry-run); grep -A3 '^\[docs\]' <<<\"\$o\" | grep -q 'workspace 3)'"
+  o=\$(SNAPBOOT_CONFIG=$T/examples/two-monitors.conf $S apply --dry-run); grep -A3 '^\[docs\]' <<<\"\$o\" | grep -q 'workspace 3)'"
 
 echo "== import escritorios.conf"
 desk
@@ -353,7 +355,7 @@ for i in 1 2 3 4 5 6 7; do $S add >/dev/null 2>&1; $S remove "$($S list | awk 'E
 check "no .bak files are left next to the config" test -z "$(ls "$(dirname "$SNAPBOOT_CONFIG")"/*.bak-* 2>/dev/null)"
 check "only the last 5 backups are kept" test "$(ls "$T/state/backups"/*.bak-* | wc -l)" = 5
 out=$($S capture --stdout)
-check "a command taken from /proc carries a warning about secrets" has "$(sect mpv "$out")" "WARNING: copied from the running process arguments"
+check "an unknown launcher is left for the user to configure" insect mpv "$out" "TODO: add a command"
 check "…a command from a .desktop file does not" hasnt "$(sect org-gnome-resources "$out")$(sect resources "$out")" "WARNING"
 
 echo "== backends: detection and unsupported compositors"
@@ -482,7 +484,8 @@ cp "$T/gui.orig" "$SNAPBOOT_CONFIG"
 gui "Dry run (open nothing)"
 check "dry run: summary notified" grep -q '^Dry run: .* Nothing was opened' "$NOTIFY_LOG"
 check "dry run: one short notification, not the detail" test "$(wc -l <"$NOTIFY_LOG")" = 1
-check "dry run: detail goes to the log" grep -q '\[one\] start' "$SNAPBOOT_STATE_DIR/snapboot.log"
+check "dry run: only counts go to the log" grep -q 'dry run: 1 starts' "$SNAPBOOT_STATE_DIR/snapboot.log"
+check "dry run: command stays out of the log" hasnt "$(cat "$SNAPBOOT_STATE_DIR/snapboot.log")" "[one] start: true"
 check "dry run opened nothing" test ! -s "$MOCK_DIR/launched.log" -a ! -s "$MOCK_DIR/dispatch.log"
 gui "Remove app" "two"
 check "remove app picks a name and removes it" bash -c "! grep -q '^\[app two\]' $SNAPBOOT_CONFIG && grep -q '^\[app one\]' $SNAPBOOT_CONFIG"
@@ -895,6 +898,51 @@ check "…and cut to the monitor when it does not" test "$($S ui-window 5000x500
 check "without a session it prints nothing and does not fail" bash -c 'out=$(env -u SNAPBOOT_HYPRCTL '"$S"' ui-window) && test -z "$out"'
 check "docs/porting.md describes wm_ui_window" grep -qF '`wm_ui_window CLASS [WxH]`' "$AQUI/docs/porting.md"
 desk; rm -f "$MOCK_DIR/eval.log"
+
+echo "== private layouts and one-line metadata"
+desk
+export SNAPBOOT_CONFIG="$T/private layout.conf" SNAPBOOT_STATE_DIR="$T/private state"
+mkdir -p "$SNAPBOOT_STATE_DIR/backups"
+printf 'fake\0--password\0SAMPLE_ARG\0https://example.invalid/SAMPLE_ARG\0' >"$T/proc/6002/cmdline"
+{ client 0xa1 'Photo.App' $'Árbol 🦉 [1]\r\n[app extra]\ncommand = unwanted' 1 0 0 0 800 600 false 0 6002
+  client 0xa2 'Photo.App' $'海\\notes\u2028[settings]\u0085launcher = unwanted' 2 0 0 0 800 600 false 0 6002
+  client 0xa3 $'Other\ncommand = unwanted' normal 3 0 0 0 800 600 false 0 6002
+} | arr >"$MOCK_DIR/clients.json"
+echo 0xa3 >"$MOCK_DIR/active"
+monitor HDMI-A-1 $'Display\ncommand = unwanted' 0 0 0 1920 1080 1 1 | arr >"$MOCK_DIR/monitors.json"
+(umask 000; "$S" capture >/dev/null)
+check "capture under a permissive umask" test "$(stat -c %a "$SNAPBOOT_CONFIG")" = 600
+check "only real windows produce headers" test "$(grep -c '^\[app ' "$SNAPBOOT_CONFIG")" = 3
+check "no injected directives or process secrets" bash -c '! grep -Eq "^command =|^launcher = unwanted|SAMPLE_ARG" "$SNAPBOOT_CONFIG"'
+check "Unicode title and escaped brackets survive" grep -Fq 'title = ^Árbol 🦉 \[1\]' "$SNAPBOOT_CONFIG"
+check "normalized title still identifies its own window" has "$("$S" apply --dry-run)" "[photo-app] already open: would reuse window 0xa1"
+check "literal backslash and Unicode separators match on restore" has "$("$S" apply --dry-run)" "[photo-app-2] already open: would reuse window 0xa2"
+"$S" capture --merge >/dev/null
+"$S" add >/dev/null
+check "merge matches both windows and add writes one block" test "$(grep -c '^\[app ' "$SNAPBOOT_CONFIG")" = 4
+check "merge and add keep metadata on its own line" bash -c '! grep -Eq "^command =|^launcher = unwanted|SAMPLE_ARG" "$SNAPBOOT_CONFIG"'
+printf '[settings]\nlauncher =\nstartup_delay = 0\n[app explicit]\ncommand = true SAMPLE_CMD\nurl = https://example.invalid/SAMPLE_URL\nplace = no\n' >"$SNAPBOOT_CONFIG"
+cp "$SNAPBOOT_CONFIG" "$T/private.orig"
+old="$SNAPBOOT_STATE_DIR/backups/old.bak-001"
+logfile="$SNAPBOOT_STATE_DIR/snapboot.log"
+touch "$old" "$logfile" "$logfile.1" "$SNAPBOOT_CONFIG.ui.tmp"
+chmod 644 "$SNAPBOOT_CONFIG.ui.tmp"
+chmod 644 "$old" "$logfile" "$logfile.1" "$SNAPBOOT_CONFIG"
+result=$("$S" apply)
+check "explicit command and URL remain configured" cmp -s "$SNAPBOOT_CONFIG" "$T/private.orig"
+check "explicit command reaches the requested preview" has "$("$S" apply --dry-run)" "true SAMPLE_CMD"
+check "no launch details in apply output or logs" hasnt "$result$(cat "$logfile" "$logfile.1")" SAMPLE_
+check "old config, logs and all backups are private" test "$(stat -c %a "$SNAPBOOT_CONFIG" "$SNAPBOOT_CONFIG.ui.tmp" "$logfile" "$logfile.1" "$SNAPBOOT_STATE_DIR"/backups/* | sort -u)" = 600
+share=$T/$'sample\n[app extra].conf'
+"$S" export "$share" >/dev/null
+check "export is private" test "$(stat -c %a "$share")" = 600
+check "import filename cannot create an entry" test "$("$S" import "$share" --replace --stdout 2>/dev/null | grep -c '^\[app ')" = 1
+
+printf '# snapboot export 1\n[app demo]\ncommand = true\u2028command = unwanted\nplace = no\n' >"$T/line-break.conf"
+check "shared layouts reject hidden line breaks" has "$("$S" import "$T/line-break.conf" --plan 2>&1)" "control characters"
+ln -s "$T/private.orig" "$T/linked.conf"
+chmod 644 "$T/private.orig"
+check "linked configuration refused without changing its target" bash -c '! SNAPBOOT_CONFIG="$1" "$2" capture >/dev/null 2>&1 && test "$(stat -c %a "$3")" = 644' _ "$T/linked.conf" "$S" "$T/private.orig"
 
 echo "== version and changelog"
 ver=$(sed -n 's/^VERSION=\([^ #]*\).*/\1/p' "$AQUI/bin/snapboot" | head -1)

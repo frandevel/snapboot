@@ -99,7 +99,7 @@ with these options:
 | Open the configurator | Opens the included Snapboot configurator. |
 | Start at login: yes / no | Turns starting Snapboot at login on or off. |
 | Capture current screen | Replaces the configuration with what is on screen now, after you confirm. A backup is kept. |
-| Dry run (open nothing) | Tells you in a notification how many apps would start and windows would be placed, without opening anything. Details go to the log. |
+| Dry run (open nothing) | Tells you in a notification how many apps would start and windows would be placed, without opening anything. Only counts go to the log. |
 | Apply now | Applies the saved layout now. |
 | Add active window | Adds the focused window to the configuration. |
 | Remove app | Removes an entry from the configuration. |
@@ -110,6 +110,12 @@ The widget runs its own `bin/snapboot menu --gui` on demand. It uses your
 existing Snapboot layout (`~/.config/snapboot/snapboot.conf` by default).
 Opening the menu creates a starter file only if none exists. The bar switch
 is read-only in this configurator because Omarchy manages the icon.
+
+The bundled app keeps captured fields on one line and never copies process
+arguments. If no launcher is known, set **Command** in the configurator. Existing
+windows can still be placed. Layouts and logs use owner-only Unix permissions.
+Review old logs, backups and exports for secrets and rotate exposed credentials.
+An older standalone installation or login entry must be updated separately.
 
 **Start at login** stays off on a fresh install. Turning it on adds a managed
 block to Hyprland's `autostart.lua` with the full plugin executable path.

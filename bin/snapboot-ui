@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import sys
@@ -222,6 +223,11 @@ HEADER_RX = re.compile(r"^\s*\[(.*)\]\s*$")
 KEY_ORDER = ["command", "url", "class", "title", "monitor", "desktop", "mode", "geometry", "single", "place", "timeout", "enabled"]
 
 
+def one_line(value):
+    """Same field boundary as capture, including Unicode line separators."""
+    return re.sub(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]", " ", str(value))
+
+
 def slug(s):
     s = re.sub(r"[^a-z0-9]+", "-", s.lower().replace("\\", "")).strip("-")
     return s or "app"
@@ -256,7 +262,7 @@ class Chunk:
         return self._find(key) >= 0
 
     def set(self, key, value):
-        value = str(value)
+        value = one_line(value)
         i = self._find(key)
         if i >= 0:
             if self.body[i].split("=", 1)[1].strip() != value:
@@ -287,7 +293,7 @@ class Config:
 
     # -- parsing / writing --
     def parse(self, text):
-        lines = text.split("\n")
+        lines = text.replace("\r\n", "\n").split("\n")
         heads = [i for i, ln in enumerate(lines) if HEADER_RX.match(ln) and ln.lstrip().startswith("[")]
         starts = []
         prev = -1
@@ -311,7 +317,7 @@ class Config:
         out = []
         for c in self.chunks:
             out += c.lines()
-        return "\n".join(out)
+        return "\n".join(map(one_line, out))
 
     def _normalize(self):
         """Keep one blank line between parts and exactly one final newline."""
@@ -370,7 +376,7 @@ class Config:
     def add_app(self, name, fields, note=None):
         name = self.unique_name(name)
         body = (["# (%s)" % note] if note else []) + ["%s = %s" % (k, v) for k, v in fields if v != ""] + [""]
-        c = Chunk("app", name, [], "[app %s]" % name, body)
+        c = Chunk("app", name, [], "[app %s]" % name, list(map(one_line, body)))
         self.chunks.append(c)
         self._normalize()
         return c
@@ -387,7 +393,7 @@ class Config:
         return n
 
     def rename_app(self, c, new):
-        new = new.strip()
+        new = one_line(new).strip()
         if not new or new == c.name or new in self.names():
             return False
         c.name = new
@@ -410,7 +416,7 @@ class Config:
         body = list(c.body)
         while body and body[-1] == "":
             body.pop()
-        return "\n".join([c.head] + body)
+        return "\n".join(map(one_line, [c.head] + body))
 
 
 # ------------------------------------------------------------------ monitors ---
@@ -546,14 +552,49 @@ def read_monitors():
     return [m for m in mons if isinstance(m, dict)]
 
 
+def protect_files(path):
+    state = state_dir()
+    files = [os.fspath(path) + suffix for suffix in ("", ".ui.tmp", ".snapboot.tmp", ".tmp")]
+    files.extend(os.path.join(state, n) for n in ("snapboot.log", "snapboot.log.1", "ui.json"))
+    backups = os.path.join(state, "backups")
+    if os.path.islink(state) or os.path.islink(backups):
+        raise OSError("Unsafe Snapboot state directory")
+    if os.path.isdir(backups):
+        files.extend(os.path.join(backups, n) for n in os.listdir(backups) if ".bak-" in n)
+    for name in files:
+        try:
+            info = os.lstat(name)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+            raise OSError("Unsafe Snapboot file: " + name)
+        os.chmod(name, 0o600)
+
+
+def private_write(path, text):
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".snapboot-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
 def backup_file(path, keep=5):
     """Same copies as 'snapboot capture' makes: STATE_DIR/backups/NAME.bak-STAMP, last 5."""
     if not os.path.isfile(path) or os.path.getsize(path) == 0:
         return
     d = os.path.join(state_dir(), "backups")
-    os.makedirs(d, exist_ok=True)
+    os.makedirs(d, mode=0o700, exist_ok=True)
     base = os.path.basename(path)
-    shutil.copy2(path, os.path.join(d, "%s.bak-%s-%09d" % (base, time.strftime("%Y%m%d-%H%M%S"), time.time_ns() % 10**9)))
+    with open(path, "rb") as src, tempfile.NamedTemporaryFile(
+            dir=d, prefix=base + time.strftime(".bak-%Y%m%d-%H%M%S-") + "%09d-" % (time.time_ns() % 10**9),
+            delete=False) as dst:
+        shutil.copyfileobj(src, dst)
     old = sorted((f for f in os.listdir(d) if f.startswith(base + ".bak-")), reverse=True)
     for f in old[keep:]:
         try:
@@ -678,12 +719,9 @@ def app_matches(app, text):
 
 
 def save_text(path, text):
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    protect_files(path)
     backup_file(path)
-    tmp = path + ".ui.tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    private_write(path, text)
 
 
 # ====================================================================== GUI ===
@@ -1426,7 +1464,7 @@ if HAVE_GTK:
         # ---- file ----
         def read_file(self):
             try:
-                with open(self.path, encoding="utf-8") as f:
+                with open(self.path, encoding="utf-8", newline="\n") as f:
                     return f.read()
             except OSError:
                 return ""
@@ -1742,9 +1780,7 @@ if HAVE_GTK:
             st = self.read_ui_state()
             st.update(change)
             try:
-                os.makedirs(state_dir(), exist_ok=True)
-                with open(os.path.join(state_dir(), "ui.json"), "w", encoding="utf-8") as f:
-                    json.dump(st, f)
+                private_write(os.path.join(state_dir(), "ui.json"), json.dumps(st))
             except OSError:
                 pass
 
@@ -3735,6 +3771,7 @@ def main(argv):
         if shutil.which("notify-send"):
             subprocess.run(["notify-send", "Snapboot", message], check=False)
         return 1
+    protect_files(config_path())
     GLib.set_prgname("snapboot-ui")
     return SnapApp().run([argv[0]])
 

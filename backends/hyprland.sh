@@ -64,7 +64,7 @@ wm_monitor_order() { [[ -r $WS_STATE ]] && sort -n "$WS_STATE" | awk -F'\t' '{pr
 hypr_dispatch() {
   if [[ ${DRY:-0} == 1 ]]; then printf '    hyprctl dispatch %s\n' "$1"; return 0; fi
   local out; out=$("$HYPRCTL" dispatch "$1" 2>&1)
-  [[ $out == ok* ]] || log "dispatch failed: $1 -> ${out:-no output}"
+  [[ $out == ok* ]] || log "dispatch failed"
 }
 
 # Give the keyboard focus to a window.
@@ -121,7 +121,7 @@ wm_ui_window() {
   if [[ ${DRY:-0} == 1 ]]; then printf '    hyprctl eval %s\n' "$lua"
   else
     local out; out=$("$HYPRCTL" eval "$lua" 2>&1)
-    [[ $out == ok* ]] || { log "window rule failed: ${out:-no output}"; return 1; }
+    [[ $out == ok* ]] || { log "window rule failed"; return 1; }
   fi
   echo "${w}x${h}"
 }
@@ -146,9 +146,9 @@ wm_autostart_file() { echo "$AUTOSTART"; }
 wm_autostart_installed() { [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; }
 wm_autostart_uninstall() {
   if [[ -f $AUTOSTART ]] && grep -qF -- "$MARK_BEGIN" "$AUTOSTART"; then
-    cp -f "$AUTOSTART" "$AUTOSTART.snapboot-bak"
-    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$AUTOSTART" >"$AUTOSTART.tmp" && mv -f "$AUTOSTART.tmp" "$AUTOSTART"
-    rm -f "$AUTOSTART.snapboot-bak"
+    local tmp; tmp=$(replacement "$AUTOSTART") || die "Cannot write %s" "$AUTOSTART"
+    awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b{skip=1;next} $0==e{skip=0;next} !skip' "$AUTOSTART" >"$tmp" && mv -f "$tmp" "$AUTOSTART"
+    [[ ! -e $tmp ]] || die "Cannot write %s" "$AUTOSTART"
     t "Uninstalled: autostart line removed from %s\n" "$AUTOSTART"
   else t "Nothing to uninstall in %s\n" "$AUTOSTART"; fi
 }
