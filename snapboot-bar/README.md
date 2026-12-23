@@ -11,7 +11,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Omarchy-4.6.1-1f6feb" alt="Omarchy 4.6.1">
-  <img src="https://img.shields.io/badge/version-0.3.0-8250df" alt="Version 0.3.0">
+  <img src="https://img.shields.io/badge/version-0.3.1-8250df" alt="Version 0.3.1">
 </p>
 
 <p align="center">

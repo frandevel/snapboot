@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "snapboot.menu",
   "name": "Snapboot",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "frandevel",
   "description": "Open the Snapboot menu from the bar to capture, preview or restore a workspace layout.",
   "kinds": [

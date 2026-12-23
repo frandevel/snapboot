@@ -2,7 +2,7 @@
 # Maintainer: frandevel <f.serrano@devel.es>
 
 pkgname=snapboot-git
-pkgver=0.3.0
+pkgver=0.3.1
 pkgrel=1
 pkgdesc="Declarative startup layout for Omarchy (Hyprland): opens your apps and places each window (git)"
 arch=('any')

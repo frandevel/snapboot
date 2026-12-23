@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
 ### Security
 
 - Window titles and other metadata stay on one line in captured and edited layouts.

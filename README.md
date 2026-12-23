@@ -95,7 +95,7 @@ icon. The bundled configurator shows the bar switch as read-only.
 
 Alternatively, `snapboot install --bar` adds a local icon for this installation.
 Choose one method. Existing users can keep the local icon. If both entries are
-on the bar, the 0.3.0 catalog widget hides its button until the local entry is
+on the bar, the 0.3.1 catalog widget hides its button until the local entry is
 removed. `snapboot uninstall --bar` leaves the catalog plugin alone.
 
 - **Omarchy 4.x (its own shell, no Waybar):** installs the plugin `snapboot.menu` in

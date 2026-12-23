@@ -8,7 +8,7 @@ original_mask=$(umask)
 umask 077
 export LC_NUMERIC=C
 
-VERSION=0.3.0
+VERSION=0.3.1
 XCONF=${XDG_CONFIG_HOME:-$HOME/.config}
 XSTATE=${XDG_STATE_HOME:-$HOME/.local/state}
 CONF=${SNAPBOOT_CONFIG:-$XCONF/snapboot/snapboot.conf}
